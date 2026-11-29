@@ -4,8 +4,9 @@ import { loadConfig } from "../src/config";
 import { runRssSource } from "../src/discovery/rss-runtime";
 import { runCommunityJsonSource } from "../src/discovery/community-json-runtime";
 import { RSS_SOURCE } from "../src/discovery/rss";
-import { scheduledWork } from "../src/runtime/handlers";
+import { queueWork, scheduledWork } from "../src/runtime/handlers";
 import { content, followEvent, sendDiscovery } from "./support/discovery";
+import { RecordingQueue, seedPlayer } from "./support/fixtures";
 import { rssFeed, type SyntheticRssItem } from "./support/rss";
 
 const db = env.STAGING_DB;
@@ -17,6 +18,7 @@ const bothSources = {
 } as unknown as Env;
 const config = () => loadConfig(rssRuntime);
 const bothConfig = () => loadConfig(bothSources);
+const hour = 60; // Tick times are measured in minutes.
 const at = (minutes: number) => new Date(Date.parse("2026-10-01T00:00:00.000Z") + minutes * 60_000);
 const count = (table: string) => db.prepare(`SELECT COUNT(*) n FROM ${table}`).first<number>("n");
 const state = () =>
@@ -110,8 +112,8 @@ describe("disabled staging/mock RSS source", () => {
                 first: async () => {
                   const prior = await statement.bind(...values).first();
                   // Other ticks finish the baseline and fetch the next snapshot before the claim.
-                  await rssTick(40, []);
-                  await rssTick(40, laterFeed);
+                  await rssTick(4 * hour + 10, []);
+                  await rssTick(4 * hour + 10, laterFeed);
                   crossedRollover = true;
                   return prior;
                 },
@@ -127,15 +129,15 @@ describe("disabled staging/mock RSS source", () => {
     await runRssSource(
       delayed,
       config(),
-      at(40),
+      at(4 * hour + 10),
       async () => feedResponse(laterFeed),
-      () => at(40),
+      () => at(4 * hour + 10),
     );
     expect(crossedRollover).toBe(true);
-    await rssTick(41, laterFeed);
-    await rssTick(42, laterFeed);
-    await rssTick(80, laterFeed);
-    await rssTick(81, laterFeed);
+    await rssTick(4 * hour + 11, laterFeed);
+    await rssTick(4 * hour + 12, laterFeed);
+    await rssTick(8 * hour + 20, laterFeed);
+    await rssTick(8 * hour + 21, laterFeed);
 
     expect(await rssCode("ROLLOVER23")).toMatchObject({
       baseline: 0,
@@ -144,7 +146,7 @@ describe("disabled staging/mock RSS source", () => {
     expect(await count("operations")).toBe(1);
   });
 
-  it("reserves one durable 30-minute slot across concurrent polls", async () => {
+  it("reserves one durable four-hour slot across concurrent polls", async () => {
     let requests = 0;
     const fetcher = async () => {
       requests++;
@@ -158,8 +160,100 @@ describe("disabled staging/mock RSS source", () => {
     expect(requests).toBe(1);
     expect(await state()).toMatchObject({
       initialized: 0,
-      next_fetch_at: at(30).toISOString(),
+      next_fetch_at: at(4 * hour).toISOString(),
       pending_snapshot_json: "[]",
+    });
+  });
+
+  it("spends the last attempt only once across concurrent workers and drains its accepted snapshot after expiry", async () => {
+    const unavailable = vi.fn(async () => new Response(null, { status: 503 }));
+    await rssTick(0, []);
+    await rssTick(1, []); // Complete the pilot baseline.
+    for (let attempt = 2; attempt <= 11; attempt++) {
+      await rssTick((attempt - 1) * 4 * hour, [], unavailable);
+    }
+    expect(unavailable).toHaveBeenCalledTimes(10);
+    expect(await state()).toMatchObject({
+      pilot_attempts: 11,
+      pilot_ends_at: at(48 * hour).toISOString(),
+    });
+
+    const finalFeed = [{ guid: "synthetic-final-item", code: "LASTPILOT1" }];
+    const fetcher = vi.fn(async () => {
+      // Budget is spent before entering the transport, including this last slot.
+      expect((await state())?.pilot_attempts).toBe(12);
+      return feedResponse(finalFeed);
+    });
+    await Promise.all([rssTick(44 * hour, [], fetcher), rssTick(44 * hour, [], fetcher)]);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect((await state())?.pending_snapshot_json).toEqual(expect.any(String));
+
+    const unexpected = vi.fn(async () => feedResponse([]));
+    await runRssSource(db, loadConfig(env), at(45 * hour), unexpected); // Disable, then re-enable.
+    await rssTick(48 * hour, [], unexpected);
+    await rssTick(48 * hour + 1, [], unexpected);
+    await rssTick(72 * hour, [], unexpected);
+    expect(unexpected).not.toHaveBeenCalled();
+    expect(await state()).toMatchObject({
+      pilot_attempts: 12,
+      pilot_ends_at: at(48 * hour).toISOString(),
+      pending_snapshot_json: null,
+    });
+    expect(await rssCode("LASTPILOT1")).toMatchObject({
+      baseline: 0,
+      operation_id: expect.any(String),
+    });
+    expect(await count("operations")).toBe(1);
+  });
+
+  it("honors an exhausted durable budget even if the local schedule is otherwise due", async () => {
+    await rssTick(0, []);
+    await rssTick(1, []);
+    // Isolate the request-limit guard from the independent next-fetch and expiry guards.
+    await db
+      .prepare("UPDATE rss_source_state SET pilot_attempts=12 WHERE source_id=?1")
+      .bind(RSS_SOURCE)
+      .run();
+    const fetcher = vi.fn(async () => feedResponse([]));
+    await rssTick(4 * hour, [], fetcher);
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(await state()).toMatchObject({
+      pilot_attempts: 12,
+      pilot_ends_at: at(48 * hour).toISOString(),
+    });
+  });
+
+  it("refuses a GET when the exclusive cutoff is reached after a still-valid claim", async () => {
+    await rssTick(0, []);
+    await rssTick(1, []);
+    const cutoff = at(48 * hour);
+    const nearCutoff = new Date(cutoff.getTime() - 1_000);
+    const fetcher = vi.fn(async () => feedResponse([]));
+    // The 60-second lease is still valid. Only the pilot deadline rules out HTTP.
+    await runRssSource(db, config(), nearCutoff, fetcher, () => cutoff);
+    await runRssSource(db, config(), cutoff, fetcher, () => cutoff);
+    await rssTick(49 * hour, [], fetcher);
+    await rssTick(96 * hour, [], fetcher);
+    expect(fetcher).not.toHaveBeenCalled();
+    expect((await state())?.pilot_ends_at).toBe(cutoff.toISOString());
+  });
+
+  it("does not send another GET when a longer Retry-After takes the next slot beyond the pilot", async () => {
+    const fetcher = vi.fn(
+      async () =>
+        new Response(null, {
+          status: 429,
+          headers: { "Retry-After": String(72 * 60 * 60) },
+        }),
+    );
+    await rssTick(0, [], fetcher);
+    await rssTick(48 * hour - 1, [], fetcher);
+    await rssTick(72 * hour, [], fetcher);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(await state()).toMatchObject({
+      pilot_attempts: 1,
+      pilot_ends_at: at(48 * hour).toISOString(),
+      next_fetch_at: at(72 * hour).toISOString(),
     });
   });
 
@@ -173,7 +267,7 @@ describe("disabled staging/mock RSS source", () => {
       },
     });
     expect(requests).toBe(1);
-    expect(await state()).toMatchObject({ next_fetch_at: at(30).toISOString() });
+    expect(await state()).toMatchObject({ next_fetch_at: at(4 * hour).toISOString() });
   });
 
   it("keeps the first feed as a non-distributing historical baseline", async () => {
@@ -193,29 +287,72 @@ describe("disabled staging/mock RSS source", () => {
     expect(await rssCode("HISTORY23")).toMatchObject({ baseline: 1, source_active: 1 });
   });
 
+  it("runs one scheduled RSS distribution through the queue and mock provider when the feed repeats", async () => {
+    const player = "42053";
+    const code = "FRESH53";
+    await seedPlayer(db, player);
+    const queue = new RecordingQueue();
+    const runtime = {
+      ...rssRuntime,
+      DISCORD_DELIVERY_ENABLED: false,
+      CODE_FANOUT_JOBS_QUEUE: queue,
+      REGISTRATION_JOBS_QUEUE: queue,
+    } as unknown as Env;
+    const items = [{ guid: "synthetic-existing", code: "HISTORY53" }];
+    const rssFetcher = vi.fn(async () => feedResponse(items));
+    const tick = (minutes: number) =>
+      scheduledWork(runtime, { now: () => at(minutes), rssFetcher });
+
+    for (const minute of [0, 1, 2]) await tick(minute);
+    expect(await count("operations")).toBe(0);
+    items.push({ guid: "synthetic-new", code });
+    for (const minute of [0, 1, 2]) await tick(4 * hour + minute);
+    expect(queue.bodies).toHaveLength(1);
+    const delivery = { body: queue.bodies[0]!, ack: vi.fn(), retry: vi.fn() };
+    await queueWork(
+      { queue: "wos-rewards-code-fanout-jobs-staging", messages: [delivery] },
+      runtime,
+      {
+        now: () => at(4 * hour + 2),
+      },
+    );
+    expect(delivery.ack).toHaveBeenCalledOnce();
+
+    for (const minute of [0, 1, 2]) await tick(8 * hour + minute);
+    expect(rssFetcher).toHaveBeenCalledTimes(3);
+    expect(queue.bodies).toHaveLength(1);
+    expect((await db.prepare("SELECT type,trigger_ref FROM operations").all()).results).toEqual([
+      { type: "code_distribution_run", trigger_ref: code },
+    ]);
+    expect(
+      (await db.prepare("SELECT player_id,code,status,provider_invocations FROM redemptions").all())
+        .results,
+    ).toEqual([{ player_id: player, code, status: "success", provider_invocations: 1 }]);
+  });
+
   it("distributes a new item once, keeps disappearance active and treats edits/reappearance idempotently", async () => {
     await rssTick(0, []);
     await rssTick(1, []);
-    await rssTick(30, [{ code: "ACTIVE23", guid: "synthetic-stable-guid" }]);
-    await rssTick(31, [{ code: "ACTIVE23", guid: "synthetic-stable-guid" }]);
-    await rssTick(32, [{ code: "ACTIVE23", guid: "synthetic-stable-guid" }]);
+    await rssTick(4 * hour, [{ code: "ACTIVE23", guid: "synthetic-stable-guid" }]);
+    await rssTick(4 * hour + 1, [{ code: "ACTIVE23", guid: "synthetic-stable-guid" }]);
+    await rssTick(4 * hour + 2, [{ code: "ACTIVE23", guid: "synthetic-stable-guid" }]);
     expect((await giftCode("ACTIVE23"))?.status).toBe("active");
     expect(await count("operations")).toBe(1);
 
-    await rssTick(60, []);
-    await rssTick(61, []);
+    await rssTick(8 * hour, []);
+    await rssTick(8 * hour + 1, []);
     expect((await giftCode("ACTIVE23"))?.status).toBe("active");
 
-    await rssTick(90, [{ code: "EDITED23", guid: "synthetic-stable-guid" }]);
-    await rssTick(91, [{ code: "EDITED23", guid: "synthetic-stable-guid" }]);
-    await rssTick(92, [{ code: "EDITED23", guid: "synthetic-stable-guid" }]);
+    await rssTick(12 * hour, [{ code: "EDITED23", guid: "synthetic-stable-guid" }]);
+    await rssTick(12 * hour + 1, [{ code: "EDITED23", guid: "synthetic-stable-guid" }]);
+    await rssTick(12 * hour + 2, [{ code: "EDITED23", guid: "synthetic-stable-guid" }]);
     expect((await giftCode("ACTIVE23"))?.status).toBe("active");
     expect((await giftCode("EDITED23"))?.status).toBe("active");
     expect(await count("operations")).toBe(2);
 
-    await rssTick(120, [{ code: "ACTIVE23", guid: "synthetic-stable-guid" }]);
-    await rssTick(121, [{ code: "ACTIVE23", guid: "synthetic-stable-guid" }]);
-    await rssTick(122, [{ code: "ACTIVE23", guid: "synthetic-stable-guid" }]);
+    await rssTick(16 * hour, [{ code: "ACTIVE23", guid: "synthetic-stable-guid" }]);
+    await rssTick(16 * hour + 1, [{ code: "ACTIVE23", guid: "synthetic-stable-guid" }]);
+    await rssTick(16 * hour + 2, [{ code: "ACTIVE23", guid: "synthetic-stable-guid" }]);
     expect(await count("operations")).toBe(2);
     expect(await count("rss_item_observations")).toBe(2);
   });
@@ -231,10 +368,10 @@ describe("disabled staging/mock RSS source", () => {
       { code: "SHARED23", guid: "synthetic-shared-a" },
       { code: "SHARED23", guid: "synthetic-shared-b" },
     ];
-    await rssTick(30, duplicates);
-    await rssTick(31, duplicates);
-    await rssTick(32, duplicates);
-    await rssTick(33, duplicates);
+    await rssTick(4 * hour, duplicates);
+    await rssTick(4 * hour + 1, duplicates);
+    await rssTick(4 * hour + 2, duplicates);
+    await rssTick(4 * hour + 3, duplicates);
     expect(await count("rss_item_observations")).toBe(2);
     expect(await count("rss_code_observations")).toBe(1);
     expect((await giftCode("SHARED23"))?.source).toBe("discord-follow-staging");
@@ -242,10 +379,10 @@ describe("disabled staging/mock RSS source", () => {
   });
 
   it.each([200, 503])(
-    "keeps actual RSS requests 30 minutes apart after HTTP %i without Retry-After",
+    "keeps actual RSS requests four hours apart after HTTP %i without Retry-After",
     async (status) => {
       const firstRequest = at(0).getTime() + 5_000;
-      const nextRequest = firstRequest + 1_800_000;
+      const nextRequest = firstRequest + 4 * 60 * 60_000;
       let currentTime = firstRequest;
       const requestedAt: number[] = [];
       const poll = (tickTime: Date) =>
@@ -263,8 +400,8 @@ describe("disabled staging/mock RSS source", () => {
       await poll(at(0));
       currentTime = at(1).getTime();
       await poll(at(1)); // Finish the initial snapshot on the successful response.
-      currentTime = at(30).getTime();
-      await poll(at(30));
+      currentTime = at(4 * hour).getTime();
+      await poll(at(4 * hour));
       currentTime = nextRequest;
       await poll(new Date(currentTime));
 
@@ -284,20 +421,25 @@ describe("disabled staging/mock RSS source", () => {
       return new Response(null, { status: 503 });
     };
     await runRssSource(db, config(), at(0), fetcher, () => new Date(currentTime));
-    currentTime = at(30).getTime();
-    await runRssSource(db, config(), at(30), fetcher, () => new Date(currentTime));
+    currentTime = at(4 * hour).getTime();
+    await runRssSource(db, config(), at(4 * hour), fetcher, () => new Date(currentTime));
 
     expect(attemptedAt).toEqual([requestTime]);
-    expect(reservedUntil - requestTime).toBeGreaterThanOrEqual(1_800_000);
+    expect(reservedUntil - requestTime).toBeGreaterThanOrEqual(4 * 60 * 60_000);
   });
 
   it("does not start an RSS request on an expired lease", async () => {
     const fetcher = vi.fn(async () => feedResponse([]));
     await runRssSource(db, config(), at(0), fetcher, () => at(2));
     expect(fetcher).not.toHaveBeenCalled();
+    expect(await state()).toMatchObject({
+      pilot_attempts: 1,
+      pilot_ends_at: at(48 * hour).toISOString(),
+    });
 
-    await rssTick(32, [], fetcher);
+    await rssTick(4 * hour + 2, [], fetcher);
     expect(fetcher).toHaveBeenCalledTimes(1);
+    expect((await state())?.pilot_attempts).toBe(2);
   });
 
   it("retains a longer Retry-After when a response arrives after its lease", async () => {
@@ -308,15 +450,15 @@ describe("disabled staging/mock RSS source", () => {
       at(0),
       async () => {
         clock = at(2);
-        return new Response(null, { status: 429, headers: { "Retry-After": "7200" } });
+        return new Response(null, { status: 429, headers: { "Retry-After": "28800" } });
       },
       () => clock,
     );
-    expect(await state()).toMatchObject({ next_fetch_at: at(122).toISOString() });
+    expect(await state()).toMatchObject({ next_fetch_at: at(8 * hour + 2).toISOString() });
     const fetcher = vi.fn(async () => feedResponse([]));
-    await rssTick(121, [], fetcher);
+    await rssTick(8 * hour + 1, [], fetcher);
     expect(fetcher).not.toHaveBeenCalled();
-    await rssTick(122, [], fetcher);
+    await rssTick(8 * hour + 2, [], fetcher);
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
@@ -327,8 +469,8 @@ describe("disabled staging/mock RSS source", () => {
       config(),
       at(0),
       async () => {
-        clock = at(40);
-        await rssTick(40, []);
+        clock = at(4 * hour + 10);
+        await rssTick(4 * hour + 10, []);
         return new Response(null, { status: 403 });
       },
       () => clock,
@@ -336,7 +478,7 @@ describe("disabled staging/mock RSS source", () => {
     expect(await state()).toMatchObject({
       stopped: 0,
       pending_snapshot_json: "[]",
-      next_fetch_at: at(70).toISOString(),
+      next_fetch_at: at(8 * hour + 10).toISOString(),
     });
   });
 
@@ -344,20 +486,20 @@ describe("disabled staging/mock RSS source", () => {
     let requests = 0;
     const throttled = async () => {
       requests++;
-      return new Response(null, { status: 429, headers: { "retry-after": "7200" } });
+      return new Response(null, { status: 429, headers: { "retry-after": "28800" } });
     };
     await rssTick(0, [], throttled);
-    expect(await state()).toMatchObject({ next_fetch_at: at(120).toISOString(), stopped: 0 });
-    await rssTick(60, [], throttled);
-    await rssTick(119, [], throttled);
+    expect(await state()).toMatchObject({ next_fetch_at: at(8 * hour).toISOString(), stopped: 0 });
+    await rssTick(4 * hour, [], throttled);
+    await rssTick(8 * hour - 1, [], throttled);
     expect(requests).toBe(1);
-    await rssTick(120, [], async () => {
+    await rssTick(8 * hour, [], async () => {
       requests++;
       return new Response(null, { status: 429, headers: { "retry-after": "unknown" } });
     });
     expect(requests).toBe(2);
     expect(await state()).toMatchObject({ stopped: 1 });
-    await rssTick(180, [], async () => {
+    await rssTick(12 * hour, [], async () => {
       requests++;
       return feedResponse([]);
     });
@@ -365,7 +507,7 @@ describe("disabled staging/mock RSS source", () => {
   });
 
   it.each([
-    ["a future ISO timestamp", at(90).toISOString()],
+    ["a future ISO timestamp", at(12 * hour).toISOString()],
     ["a delay beyond the four-digit D1 timestamp range", "315576000000"],
   ])("durably stops polling after Retry-After contains %s", async (_description, header) => {
     const fetcher = vi.fn(
@@ -377,7 +519,7 @@ describe("disabled staging/mock RSS source", () => {
     );
     await rssTick(0, [], fetcher);
     expect(await state()).toMatchObject({ stopped: 1, pending_snapshot_json: null });
-    await rssTick(121, [], fetcher);
+    await rssTick(16 * hour + 1, [], fetcher);
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
@@ -400,7 +542,7 @@ describe("disabled staging/mock RSS source", () => {
         return new Response(body, {
           headers: {
             "content-type": "application/rss+xml",
-            "retry-after": "7200",
+            "retry-after": "28800",
           },
         });
       },
@@ -408,7 +550,7 @@ describe("disabled staging/mock RSS source", () => {
     );
     expect(await state()).toMatchObject({
       stopped: 0,
-      next_fetch_at: new Date(responseAt.getTime() + 7_200_000).toISOString(),
+      next_fetch_at: new Date(responseAt.getTime() + 8 * 60 * 60_000).toISOString(),
     });
   });
 
@@ -432,7 +574,7 @@ describe("disabled staging/mock RSS source", () => {
           },
         }),
     );
-    expect(await state()).toMatchObject({ stopped: 1, next_fetch_at: at(30).toISOString() });
+    expect(await state()).toMatchObject({ stopped: 1, next_fetch_at: at(4 * hour).toISOString() });
   });
 
   it("discards a feed with adjacent XML attributes before queuing a snapshot", async () => {
@@ -443,7 +585,7 @@ describe("disabled staging/mock RSS source", () => {
       '"xmlns:atom=',
     );
     await rssTick(
-      30,
+      4 * hour,
       [],
       async () =>
         new Response(xml, {
@@ -451,7 +593,7 @@ describe("disabled staging/mock RSS source", () => {
         }),
     );
     expect(await state()).toMatchObject({ initialized: 1, pending_snapshot_json: null });
-    await rssTick(31, []);
+    await rssTick(4 * hour + 1, []);
     expect(await rssCode("ADJACENT23")).toBeNull();
     expect(await count("operations")).toBe(0);
   });
@@ -459,14 +601,14 @@ describe("disabled staging/mock RSS source", () => {
   it("leaves existing codes untouched after malformed network payloads", async () => {
     await rssTick(0, []);
     await rssTick(1, []);
-    await rssTick(30, [{ code: "SAFE23", guid: "synthetic-safe-item" }]);
-    await rssTick(31, [{ code: "SAFE23", guid: "synthetic-safe-item" }]);
-    await rssTick(32, [{ code: "SAFE23", guid: "synthetic-safe-item" }]);
+    await rssTick(4 * hour, [{ code: "SAFE23", guid: "synthetic-safe-item" }]);
+    await rssTick(4 * hour + 1, [{ code: "SAFE23", guid: "synthetic-safe-item" }]);
+    await rssTick(4 * hour + 2, [{ code: "SAFE23", guid: "synthetic-safe-item" }]);
     const malformed = async () =>
       new Response("<!DOCTYPE rss><rss />", {
         headers: { "content-type": "application/rss+xml" },
       });
-    await rssTick(60, [], malformed);
+    await rssTick(8 * hour, [], malformed);
     expect((await giftCode("SAFE23"))?.status).toBe("active");
     expect(await count("operations")).toBe(1);
     expect((await state())?.pending_snapshot_json).toBeNull();
@@ -479,15 +621,15 @@ describe("disabled staging/mock RSS source", () => {
     await jsonTick(1, []);
     const code = "RSSFIRST23";
     const item = [{ code, guid: "synthetic-rss-first" }];
-    await rssTick(30, item);
-    await rssTick(31, item);
-    await rssTick(32, item);
-    await jsonTick(30, [{ code, status: "active" }]);
-    await jsonTick(31, [{ code, status: "active" }]);
-    await jsonTick(32, [{ code, status: "active" }]);
-    await jsonTick(60, [{ code, status: "expired" }]);
-    await jsonTick(61, [{ code, status: "expired" }]);
-    await jsonTick(62, [{ code, status: "expired" }]);
+    await rssTick(4 * hour, item);
+    await rssTick(4 * hour + 1, item);
+    await rssTick(4 * hour + 2, item);
+    await jsonTick(4 * hour, [{ code, status: "active" }]);
+    await jsonTick(4 * hour + 1, [{ code, status: "active" }]);
+    await jsonTick(4 * hour + 2, [{ code, status: "active" }]);
+    await jsonTick(8 * hour, [{ code, status: "expired" }]);
+    await jsonTick(8 * hour + 1, [{ code, status: "expired" }]);
+    await jsonTick(8 * hour + 2, [{ code, status: "expired" }]);
     expect((await giftCode(code))?.status).toBe("active");
     expect((await rssCode(code))?.source_active).toBe(1);
     expect(await count("operations")).toBe(1);

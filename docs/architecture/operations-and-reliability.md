@@ -36,9 +36,11 @@ round-robin operation ordering, so expansion and summary do not share one slot.
 
 The disabled community JSON source and RSS source run after these lanes, each with its own
 12-statement reservation. The first valid snapshot from either source records a baseline; later
-valid snapshots reconcile one code action per tick. Each request slot is committed before HTTP
-and cannot occur more often than once per 1,800 seconds, or before a longer server
-`Retry-After` delay. Either source failure is isolated from the 39-statement reservation and the
+valid snapshots reconcile one code action per tick. Each source reserves a request slot before HTTP.
+The community JSON minimum interval is 1,800 seconds. The
+[RSS pilot](../whiteout-provider-decision.md#bounded-staging-rss-pilot) permits one attempt
+every four hours and at most twelve in a single 48-hour window. Both sources honor a longer
+server `Retry-After` delay. Either source failure is isolated from the 39-statement reservation and the
 established lanes. Both paths are unreachable in checked-in configuration. Task 24's first
 community fetch failed to initialize a baseline; its bounded smoke evidence is documented in
 [issue #44's follow-up](https://github.com/Tor-Production/wos-rewards-service/issues/44#issuecomment-6018614307).

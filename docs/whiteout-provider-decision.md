@@ -382,15 +382,60 @@ raw GUID; links are validated as data and never fetched. The first valid snapsho
 without historical distribution. Later new items use the existing mock distribution path once
 per code. Missing items are not treated as withdrawals, and no expiry is inferred from `pubDate`.
 
-The implementation accepts only the observed RSS content type and strict field shape, permits no
-redirects or DTD/entity expansion, caps the body at 64 KiB and the feed at 100 items, uses a
-10-second timeout, and reserves a durable 1,800-second minimum request gap before each GET. A
-longer valid `Retry-After` extends the gate. Access denial or invalid retry metadata stops the
-source pending a reviewed reset. Bounded endpoint inspection did not establish readable
-`robots.txt` rules, automated-use terms, a quota, or an expiry contract; those remain unresolved
-before any future activation. The RSS lane has its own 12-statement scheduled budget. These
-implementation details do not authorize deployment, polling, discovery activation, or a
-game-provider call.
+The adapter accepts the observed RSS content type and strict field shape. It rejects redirects and
+DTD/entity expansion, caps the body at 64 KiB and the feed at 100 items, and uses a 10-second
+timeout. Access denial or invalid retry metadata stops the source pending review. Each scheduled
+RSS invocation has a separate 12-statement database budget.
+
+### Bounded staging RSS pilot
+
+On 2026-11-23 staging applied migration `0008` and made the one GET permitted for that test.
+It recorded one item and one code as baseline, with zero distributions. The pre-RSS version
+then served 31 consecutive healthy Cron ticks with zero further subrequests.
+[Task 26 result and restoration](https://github.com/Tor-Production/wos-rewards-service/issues/51#issuecomment-7091820862)
+
+The pilot permits at most **one GET every four hours**, or **six in any rolling 24 hours**,
+with **twelve attempts total**. The first durable fetch reservation opens a single 48-hour
+window. Every reservation consumes one attempt before HTTP, including a timeout, an error or
+a crash before the request reaches the source. A valid longer `Retry-After` postpones the next
+attempt. The deadline stays fixed. Restarting the Worker, redeploying it or toggling discovery
+preserves both the deadline and the count.
+[Pilot implementation scope](https://github.com/Tor-Production/wos-rewards-service/issues/53)
+
+For an existing `0008` row, migration `0009` sets the earliest fetch to at least four hours after
+the later of the last recorded activity and the old claim's expiry. It preserves any later
+`next_fetch_at`, including a longer `Retry-After`. **Before applying `0009`**, route all
+scheduled invocations away from older RSS-enabled versions and verify their in-flight work has
+finished. Keep those versions off throughout the pilot. An old GET completing after the migration
+could otherwise overwrite the new gap with its 30-minute gate. The single-request test in #51
+restored a Worker version that predates RSS.
+
+Before starting the pilot, the Worker finishes any snapshot pending from migration `0008` using
+its existing baseline or distribution rules. The first successful pilot snapshot establishes
+a fresh baseline even when the 2026-11-23 baseline exists. It preserves earlier observations and
+creates no distribution for any code in that snapshot. Later new codes use the
+existing mock distribution flow once per code across sources. While enabled, the Worker can finish
+an accepted snapshot after the budget or deadline is reached. It cannot reserve another GET.
+
+For a staging run, record source permission covering repeated GETs at this cadence and obtain
+maintainer approval for the reviewed version, migration `0009`, the window and restoration.
+Keep the provider mock, production redemption off and the other discovery sources and Discord
+output disabled during the test. Capture the starting migration journal, RSS state and downstream
+counts. Verify that the pilot baseline creates zero distributions, any new code creates at most
+one mock distribution, and the attempt count stays within budget. If no new code appears, report
+that the live distribution path was unobserved.
+
+At normal shutdown let the final accepted snapshot finish after the request cap or deadline.
+For an early abort, disable RSS immediately and record any unfinished snapshot. In either case,
+use a version with both RSS and Discord delivery off while checking the result. Pausing the
+Discord dispatcher preserves pending deliveries. Queue consumers and the summary builder can
+still create more. Compare operations, items, outbox, all three queues and output rows against
+the starting counts. Account for pilot-created active codes that later registrations may use.
+Restore the original Discord-enabled version only when there is no pilot work that could send
+an unapproved message, or the maintainer has explicitly authorized those staging effects.
+Otherwise keep delivery off and preserve the records for a decision. Confirm that the attempt
+count and RSS fetch outcomes stay unchanged after shutdown. The source's expiry rules and
+support for conditional requests remain unverified.
 
 ---
 

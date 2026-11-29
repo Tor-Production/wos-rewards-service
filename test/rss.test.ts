@@ -1,6 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { RSS_ENDPOINT, RSS_MAX_BODY_BYTES, fetchRss, parseRssFeed } from "../src/discovery/rss";
+import {
+  RSS_ENDPOINT,
+  RSS_MAX_BODY_BYTES,
+  RSS_MIN_POLL_SECONDS,
+  fetchRss,
+  parseRssFeed,
+} from "../src/discovery/rss";
 import { rssFeed } from "./support/rss";
+
+const fetchConfig = {
+  endpoint: RSS_ENDPOINT,
+  timeoutMs: 1_000,
+  minPollSeconds: RSS_MIN_POLL_SECONDS,
+} as const;
 
 describe("RSS source contract", () => {
   it("parses only the observed RSS 2.0 item shape and keeps duplicate codes by item", async () => {
@@ -115,16 +127,13 @@ describe("RSS source contract", () => {
   it("uses one exact unauthenticated GET and does not follow redirects", async () => {
     let calledUrl = "";
     let calledInit: RequestInit | undefined;
-    const result = await fetchRss(
-      { endpoint: RSS_ENDPOINT, timeoutMs: 1_000, minPollSeconds: 1_800 },
-      async (input, init) => {
-        calledUrl = input.toString();
-        calledInit = init;
-        return new Response(rssFeed([{ code: "SYNTH23", guid: "synthetic-item-a" }]), {
-          headers: { "content-type": "application/rss+xml; charset=UTF-8" },
-        });
-      },
-    );
+    const result = await fetchRss(fetchConfig, async (input, init) => {
+      calledUrl = input.toString();
+      calledInit = init;
+      return new Response(rssFeed([{ code: "SYNTH23", guid: "synthetic-item-a" }]), {
+        headers: { "content-type": "application/rss+xml; charset=UTF-8" },
+      });
+    });
     expect(calledUrl).toBe(RSS_ENDPOINT);
     expect(calledInit?.redirect).toBe("manual");
     expect(calledInit?.method).toBe("GET");
@@ -132,28 +141,26 @@ describe("RSS source contract", () => {
     expect(result).toMatchObject({ kind: "ok", candidates: [{ code: "SYNTH23" }] });
 
     let calls = 0;
-    const redirect = await fetchRss(
-      { endpoint: RSS_ENDPOINT, timeoutMs: 1_000, minPollSeconds: 1_800 },
-      async () => {
-        calls++;
-        return new Response(null, {
-          status: 302,
-          headers: { location: "https://synthetic.invalid/article" },
-        });
-      },
-    );
+    const redirect = await fetchRss(fetchConfig, async () => {
+      calls++;
+      return new Response(null, {
+        status: 302,
+        headers: { location: "https://synthetic.invalid/article" },
+      });
+    });
     expect(redirect).toMatchObject({ kind: "transient_failure", reason: "http_other" });
     expect(calls).toBe(1);
   });
 
   it("classifies access, retry and malformed responses without returning raw payloads", async () => {
-    const config = { endpoint: RSS_ENDPOINT, timeoutMs: 1_000, minPollSeconds: 1_800 } as const;
-    expect(await fetchRss(config, async () => new Response(null, { status: 403 }))).toMatchObject({
+    expect(
+      await fetchRss(fetchConfig, async () => new Response(null, { status: 403 })),
+    ).toMatchObject({
       kind: "access_denied",
     });
     expect(
       await fetchRss(
-        config,
+        fetchConfig,
         async () =>
           new Response(rssFeed([{ code: "SYNTH23", guid: "synthetic-item-a" }]), {
             status: 206,
@@ -163,26 +170,26 @@ describe("RSS source contract", () => {
     ).toMatchObject({ kind: "transient_failure", reason: "http_other" });
     expect(
       await fetchRss(
-        config,
+        fetchConfig,
         async () => new Response(null, { status: 503, headers: { "retry-after": "7200" } }),
         () => new Date("2026-10-08T00:00:00Z"),
       ),
     ).toMatchObject({ kind: "transient_failure", reason: "http_5xx", retryAfterSeconds: 7_200 });
     expect(
       await fetchRss(
-        config,
+        fetchConfig,
         async () => new Response(null, { status: 429, headers: { "retry-after": "nonsense" } }),
       ),
     ).toMatchObject({ kind: "rate_limited", retryAfterInvalid: true });
     expect(
       await fetchRss(
-        config,
+        fetchConfig,
         async () => new Response("<html />", { headers: { "content-type": "text/html" } }),
       ),
     ).toMatchObject({ kind: "invalid_payload", reason: "content_type_invalid" });
     expect(
       await fetchRss(
-        config,
+        fetchConfig,
         async () => new Response("not xml", { headers: { "content-type": "application/rss+xml" } }),
       ),
     ).toMatchObject({ kind: "invalid_payload", reason: "schema_invalid" });
@@ -190,7 +197,6 @@ describe("RSS source contract", () => {
 
   it("retains Retry-After metadata when the body stream fails or times out", async () => {
     const receivedAt = new Date("2026-10-08T00:00:00Z");
-    const config = { endpoint: RSS_ENDPOINT, timeoutMs: 1_000, minPollSeconds: 1_800 } as const;
     const failedBody = () =>
       new ReadableStream<Uint8Array>(
         {
@@ -201,7 +207,7 @@ describe("RSS source contract", () => {
         { highWaterMark: 0 },
       );
     const validRetry = await fetchRss(
-      config,
+      fetchConfig,
       async () =>
         new Response(failedBody(), {
           headers: {
@@ -219,7 +225,7 @@ describe("RSS source contract", () => {
     });
 
     const invalidRetry = await fetchRss(
-      config,
+      fetchConfig,
       async () =>
         new Response(failedBody(), {
           headers: {
@@ -236,7 +242,7 @@ describe("RSS source contract", () => {
       retryAfterInvalid: true,
     });
 
-    const timeoutConfig = { ...config, timeoutMs: 25 };
+    const timeoutConfig = { ...fetchConfig, timeoutMs: 25 };
     const timedOut = await fetchRss(
       timeoutConfig,
       async (_input, init) => {
@@ -274,10 +280,9 @@ describe("RSS source contract", () => {
     "Thursday, 08-Oct-26 02:00:00 GMT",
     "Thu Oct  8 02:00:00 2026",
   ])("measures HTTP-date Retry-After from response receipt for %s", async (header) => {
-    const config = { endpoint: RSS_ENDPOINT, timeoutMs: 1_000, minPollSeconds: 1_800 } as const;
     let responseAt = new Date("2026-10-08T00:00:00Z");
     const result = await fetchRss(
-      config,
+      fetchConfig,
       async () => {
         responseAt = new Date("2026-10-08T00:01:00Z");
         return new Response(null, {
@@ -307,7 +312,7 @@ describe("RSS source contract", () => {
     ],
   ] as const)("validates Retry-After calendar semantics for %s", async (header, seconds) => {
     const result = await fetchRss(
-      { endpoint: RSS_ENDPOINT, timeoutMs: 1_000, minPollSeconds: 1_800 },
+      fetchConfig,
       async () => new Response(null, { status: 429, headers: { "Retry-After": header } }),
       () => new Date("2026-10-08T00:00:00Z"),
     );
@@ -333,7 +338,7 @@ describe("RSS source contract", () => {
       { highWaterMark: 0 },
     );
     const result = await fetchRss(
-      { endpoint: RSS_ENDPOINT, timeoutMs: 1_000, minPollSeconds: 1_800 },
+      fetchConfig,
       async () => new Response(stream, { headers: { "content-type": "application/rss+xml" } }),
     );
     expect(result).toEqual({
