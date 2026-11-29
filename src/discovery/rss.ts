@@ -7,7 +7,7 @@ export const RSS_SOURCE = "wosgiftcodes-rss-staging";
 export const RSS_MAX_BODY_BYTES = 64 * 1024;
 export const RSS_MAX_ITEMS = 100;
 export const RSS_TIMEOUT_MS = 10_000;
-export const RSS_MIN_POLL_SECONDS = 30 * 60;
+export const RSS_MIN_POLL_SECONDS = 4 * 60 * 60;
 
 const XML_WHITESPACE = /[ \t\r\n]/;
 const XML_NAMED_ENTITIES: Readonly<Record<string, string>> = Object.freeze({

@@ -248,8 +248,14 @@ PR #49 records an offline fix and states that no deployment or live request occu
 
 `rss_source_state` stores the selected RSS source's initialization and stop state, durable
 minimum request time, pending validated snapshot, claim lease, last success and update times.
-The checked-in `RSS_SOURCE_ENABLED` flag remains false. Migration `0008` has not been applied to
-staging or production.
+Staging applied `0008` during the [single-request RSS test](https://github.com/Tor-Production/wos-rewards-service/issues/51#issuecomment-7091820862).
+The checked-in `RSS_SOURCE_ENABLED` flag defaults to false.
+
+Local migration `0009` adds `pilot_ends_at` and `pilot_attempts` to the source row. Existing
+rows start with no pilot deadline and zero pilot attempts. The first fetch reservation records
+the deadline and increments the count atomically with the request claim. Later reservations
+check the same deadline and count before consuming a slot. A previously accepted snapshot can
+still drain when all fetch slots are spent.
 
 `rss_item_observations` records each feed item using a stable UUID derived from the opaque RSS
 GUID, the strict code token parsed from its title, source `pubDate`, first local observation and
@@ -267,11 +273,10 @@ signal, so disappearance and reappearance do not erase provenance or replay a di
 RSS observations also count as independent source eligibility when the community JSON source
 withdraws a shared code.
 
-The adapter fetches only the exact RSS endpoint, does not follow redirects or item links, accepts
-at most 64 KiB and 100 items, and enforces a ten-second timeout plus a durable 1,800-second
-minimum request gap. A valid longer `Retry-After` extends that gate; access denial or an invalid
-`Retry-After` stops the durable source pending a reviewed reset. The RSS lane has a separate
-12-statement budget. No feed payload is logged or stored.
+The adapter fetches only the exact RSS endpoint, rejects redirects and never follows item links.
+It accepts at most 64 KiB and 100 items, with a ten-second timeout. See the
+[pilot policy](../whiteout-provider-decision.md#bounded-staging-rss-pilot) for the reservation
+interval, total budget, baseline after upgrade and approval for any remote run.
 
 ### `processed_events` (event-acceptance state machine)
 

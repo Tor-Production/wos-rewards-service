@@ -100,6 +100,7 @@ describe("Phase 5 migration", () => {
       "0006_discord_follow_intake.sql",
       "0007_community_json_source.sql",
       "0008_rss_source.sql",
+      "0009_rss_polling_pilot.sql",
     ]);
 
     const processedColumns = (

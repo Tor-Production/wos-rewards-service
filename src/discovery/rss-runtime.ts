@@ -5,6 +5,8 @@ import { RSS_SOURCE, fetchRss } from "./rss";
 import { logRssFetchOutcome } from "../runtime/scheduled-lane-log";
 
 const CLAIM_SECONDS = 60;
+const PILOT_DURATION_MS = 48 * 60 * 60 * 1_000;
+const PILOT_MAX_ATTEMPTS = 12;
 const ownedSnapshot = `EXISTS(SELECT 1 FROM rss_source_state s
   WHERE s.source_id='${RSS_SOURCE}' AND s.claim_token=?1 AND s.claim_expires_at>?2
     AND s.pending_snapshot_json IS NOT NULL)`;
@@ -14,6 +16,8 @@ interface SourceState {
   next_fetch_at: string;
   pending_snapshot_json: string | null;
   claim_expires_at: string | null;
+  pilot_ends_at: string | null;
+  pilot_attempts: number;
 }
 
 interface CandidateRow {
@@ -29,7 +33,7 @@ export async function runRssSource(
   config: AppConfig,
   now: Date,
   fetcher: typeof fetch = fetch,
-  clock: () => Date = () => now,
+  clock: () => Date = () => new Date(),
 ): Promise<void> {
   const source = config.rssSource;
   if (!source) return;
@@ -43,7 +47,7 @@ export async function runRssSource(
     .run();
   const state = await db
     .prepare(
-      `SELECT stopped,next_fetch_at,pending_snapshot_json,claim_expires_at
+      `SELECT stopped,next_fetch_at,pending_snapshot_json,claim_expires_at,pilot_ends_at,pilot_attempts
        FROM rss_source_state WHERE source_id=?1`,
     )
     .bind(RSS_SOURCE)
@@ -53,25 +57,46 @@ export async function runRssSource(
     await reconcileOne(db, config, stamp, clock);
     return;
   }
-  if (state.next_fetch_at > stamp || (state.claim_expires_at && state.claim_expires_at >= stamp))
+  if (
+    state.pilot_attempts >= PILOT_MAX_ATTEMPTS ||
+    (state.pilot_ends_at !== null && state.pilot_ends_at <= stamp) ||
+    state.next_fetch_at > stamp ||
+    (state.claim_expires_at && state.claim_expires_at >= stamp)
+  )
     return;
 
   const token = crypto.randomUUID();
   const leaseEndsAt = now.getTime() + CLAIM_SECONDS * 1_000;
   // A crash after any GET started inside this lease must still preserve the minimum gap.
   const reservedUntil = new Date(leaseEndsAt + source.minPollSeconds * 1_000).toISOString();
-  const claim = await db
+  // A reservation spends one attempt even if the Worker dies before sending. The first
+  // reservation also makes the first successful pilot snapshot a baseline after downtime.
+  const pilotEndsAt = await db
     .prepare(
-      `UPDATE rss_source_state SET claim_token=?1,claim_expires_at=?2,next_fetch_at=?3,updated_at=?4
+      `UPDATE rss_source_state SET claim_token=?1,claim_expires_at=?2,next_fetch_at=?3,updated_at=?4,
+         initialized=CASE WHEN pilot_ends_at IS NULL THEN 0 ELSE initialized END,
+         pilot_ends_at=COALESCE(pilot_ends_at,?6),pilot_attempts=pilot_attempts+1
        WHERE source_id=?5 AND stopped=0 AND pending_snapshot_json IS NULL AND next_fetch_at<=?4
-         AND (claim_expires_at IS NULL OR claim_expires_at<?4)`,
+         AND (claim_expires_at IS NULL OR claim_expires_at<?4)
+         AND pilot_attempts<?7 AND (pilot_ends_at IS NULL OR pilot_ends_at>?4)
+       RETURNING pilot_ends_at`,
     )
-    .bind(token, new Date(leaseEndsAt).toISOString(), reservedUntil, stamp, RSS_SOURCE)
-    .run();
-  if (!claim.meta.changes || clock().getTime() >= leaseEndsAt) return;
+    .bind(
+      token,
+      new Date(leaseEndsAt).toISOString(),
+      reservedUntil,
+      stamp,
+      RSS_SOURCE,
+      new Date(now.getTime() + PILOT_DURATION_MS).toISOString(),
+      PILOT_MAX_ATTEMPTS,
+    )
+    .first<string>("pilot_ends_at");
+  if (pilotEndsAt === null) return;
+  const sendAt = clock().getTime();
+  if (sendAt < now.getTime() || sendAt >= Math.min(leaseEndsAt, Date.parse(pilotEndsAt))) return;
 
   const result = await fetchRss(source, fetcher, clock);
-  const finishedAt = clock();
+  const finishedAt = new Date(Math.max(sendAt, clock().getTime()));
   logRssFetchOutcome(outcome(result), config.environment);
   const delaySeconds = Math.max(source.minPollSeconds, result.retryAfterSeconds ?? 0);
   const retryDate = new Date(finishedAt.getTime() + delaySeconds * 1_000);

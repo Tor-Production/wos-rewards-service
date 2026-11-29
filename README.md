@@ -15,19 +15,19 @@ read [AGENTS.md](AGENTS.md) before changing the repository.
   containment. Task 13 adds migration `0005` plus a durable pre-dispatch hold so an ambiguous
   provider timeout, exception, process loss, or lost result is retained for verification without
   automatic replay. It does not add or authorize a real provider.
-- Task 13 is **merged but not deployed**. The latest committed deployment evidence is the dated
-  Task 09 record: staging provisioning on 2026-09-14, deployment/migrations `0001`–`0004` on
-  2026-09-15, and the mock-only Discord smoke test on 2026-09-17. Those observations have not been
-  freshly reverified. See the [deployment record](docs/architecture/configuration.md#task-09-staging-deployment-record-non-secret)
-  and [staging runbook/evidence](docs/architecture/operations-and-reliability.md#task-09-staging-mvp-activation-gate).
+- Task 21 deployed the uncertainty guards and applied migrations `0005` and `0006` in staging.
+  A controlled Discord Follow event produced one mock player result and one summary.
+  [Task 21 staging evidence](https://github.com/Tor-Production/wos-rewards-service/issues/38#issuecomment-5743647270)
 - Task 12 was a completed, isolated local live experiment under a narrow dated human exception.
   Its two agent request budgets are consumed and disabled, and its harness is outside the Worker,
   D1, Queues, Discord, and runtime provider selection. It does not establish a general provider or
   production replay guarantee. See [provider decision §16](docs/whiteout-provider-decision.md#16-task-12--bounded-local-live-experiment-2026-09-18).
-- Disabled Discord Follow intake is implemented for offline staging/mock use: exact source
-  validation, durable provenance/deduplication and the existing distribution pipeline. Migration
-  `0006` is local-only. Live source/webhook identities, Message Content access and activation remain
-  unverified; see the [Follow contract and checklist](docs/architecture/discord-ingestion-and-registration.md#discord-follow-intake).
+- The staging JSON and RSS checks applied migrations `0007` and `0008` respectively. On
+  2026-11-23 a single RSS request recorded one baseline code and created zero distributions.
+  Staging then returned to the pre-RSS Worker. The bounded RSS pilot is disabled by default.
+  [JSON evidence](https://github.com/Tor-Production/wos-rewards-service/issues/44#issuecomment-6018614307) ·
+  [RSS evidence](https://github.com/Tor-Production/wos-rewards-service/issues/51#issuecomment-7091820862) ·
+  [RSS pilot policy](docs/whiteout-provider-decision.md#bounded-staging-rss-pilot)
 - Only the `staging` application environment is supported. ADR 0001 remains Proposed; its 72-hour
   Gateway spike is deferred, not passed or waived. Production redemption and live discovery activation remain
   blocked by their separate documented gates.
@@ -117,6 +117,8 @@ The additive D1 migrations live in `migrations/`:
 - `0005` adds Task 13 dispatch-hold evidence and separate uncertainty accounting.
 - `0006` adds immutable Discord Follow event/source provenance and duplicate acceptance outcomes.
 - `0007` adds disabled community JSON poll state, snapshot reconciliation, and source observations.
+- `0008` adds RSS poll state and durable item and code observations.
+- `0009` adds the RSS pilot's request counter and deadline.
 
 Tests apply and verify the full migration sequence locally. To update only the local staging D1
 database used by `npm run dev`:
@@ -125,10 +127,10 @@ database used by `npm run dev`:
 npm run d1:migrate:local
 ```
 
-There is deliberately no remote-apply package command. Task 21 applied `0005`/`0006` to
-staging D1; `0007` is local to Task 23 and has not been deployed. See the
-[schema owner](docs/architecture/data-model-and-outbox.md#implemented-additive-task-13-uncertainty-migration-0005)
-and [environment rules](docs/architecture/operations-and-reliability.md#19-staging-and-production-separation).
+Staging D1 has migrations `0001`–`0008`. Migration `0009` is local to the pilot implementation.
+Remote application requires a separate staging decision.
+[RSS schema](docs/architecture/data-model-and-outbox.md#rss-source-state-and-observations-migration-0008-disabled) ·
+[Environment rules](docs/architecture/operations-and-reliability.md#19-staging-and-production-separation)
 
 <a id="generated-worker-types"></a>
 <a id="safety"></a>
@@ -140,7 +142,7 @@ and [environment rules](docs/architecture/operations-and-reliability.md#19-stagi
 - `PRODUCTION_REDEMPTION_ENABLED` remains false and is rejected when enabled. No authorized
   production `WhiteoutProvider` exists. `CODE_DISCOVERY_ENABLED` defaults false independently in
   companion and Worker; enabling Follow requires its complete staging/mock tuple.
-  `COMMUNITY_JSON_SOURCE_ENABLED` defaults false and has an independent staging/mock gate.
+  `COMMUNITY_JSON_SOURCE_ENABLED` and `RSS_SOURCE_ENABLED` each default to false and have independent staging/mock gates.
   Checked-in deployment values remain disabled; implementation does not authorize live activation.
 - All service redemption access must cross the `WhiteoutProvider` interface. The isolated Task 12
   experiment is historical evidence, not runtime routing or general authorization.

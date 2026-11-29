@@ -273,7 +273,7 @@ describe("loadConfig rejects unsafe environments", () => {
     expect(loadConfig({ ...SAFE_ENV, RSS_SOURCE_ENABLED: false }).rssSource).toBeNull();
     expect(loadConfig({ ...SAFE_ENV, RSS_SOURCE_ENABLED: true }).rssSource).toMatchObject({
       endpoint: "https://wosgiftcodes.com/rss.php",
-      minPollSeconds: 1800,
+      minPollSeconds: 4 * 60 * 60,
     });
     expect(() => loadConfig({ ...SAFE_ENV, RSS_SOURCE_ENABLED: "on" })).toThrow(
       "RSS_SOURCE_ENABLED must be true or false",
