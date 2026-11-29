@@ -404,9 +404,11 @@ preserves both the deadline and the count.
 
 For an existing `0008` row, migration `0009` sets the earliest fetch to at least four hours after
 the later of the last recorded activity and the old claim's expiry. It preserves any later
-`next_fetch_at`, including a longer `Retry-After`. Before activation, verify that all older
-RSS-enabled Workers have finished their in-flight work and can no longer receive scheduled
-invocations. The single-request test in #51 restored a Worker version that predates RSS.
+`next_fetch_at`, including a longer `Retry-After`. **Before applying `0009`**, route all
+scheduled invocations away from older RSS-enabled versions and verify their in-flight work has
+finished. Keep those versions off throughout the pilot. An old GET completing after the migration
+could otherwise overwrite the new gap with its 30-minute gate. The single-request test in #51
+restored a Worker version that predates RSS.
 
 Before starting the pilot, the Worker finishes any snapshot pending from migration `0008` using
 its existing baseline or distribution rules. The first successful pilot snapshot establishes
@@ -421,9 +423,19 @@ Keep the provider mock, production redemption off and the other discovery source
 output disabled during the test. Capture the starting migration journal, RSS state and downstream
 counts. Verify that the pilot baseline creates zero distributions, any new code creates at most
 one mock distribution, and the attempt count stays within budget. If no new code appears, report
-that the live distribution path was unobserved. After any accepted snapshot drains, restore the
-discovery-disabled configuration and verify that neither the attempt count nor RSS fetch outcomes
-advance. The RSS source's expiry rules and support for conditional requests remain unverified.
+that the live distribution path was unobserved.
+
+At normal shutdown let the final accepted snapshot finish after the request cap or deadline.
+For an early abort, disable RSS immediately and record any unfinished snapshot. In either case,
+use a version with both RSS and Discord delivery off while checking the result. Pausing the
+Discord dispatcher preserves pending deliveries. Queue consumers and the summary builder can
+still create more. Compare operations, items, outbox, all three queues and output rows against
+the starting counts. Account for pilot-created active codes that later registrations may use.
+Restore the original Discord-enabled version only when there is no pilot work that could send
+an unapproved message, or the maintainer has explicitly authorized those staging effects.
+Otherwise keep delivery off and preserve the records for a decision. Confirm that the attempt
+count and RSS fetch outcomes stay unchanged after shutdown. The source's expiry rules and
+support for conditional requests remain unverified.
 
 ---
 
