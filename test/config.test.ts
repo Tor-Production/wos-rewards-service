@@ -294,6 +294,23 @@ describe("loadConfig rejects unsafe environments", () => {
     }
   });
 
+  it.each([
+    { DISCORD_DELIVERY_ENABLED: "true" },
+    { RSS_SOURCE_ENABLED: true },
+    { COMMUNITY_JSON_SOURCE_ENABLED: true },
+    {
+      CODE_DISCOVERY_ENABLED: true,
+      DISCORD_CODE_FEED_CHANNEL_ID: "100000000000000006",
+      DISCORD_CODE_FOLLOWER_WEBHOOK_ID: "100000000000000007",
+      DISCORD_CODE_SOURCE_GUILD_ID: "100000000000000008",
+      DISCORD_CODE_SOURCE_CHANNEL_ID: "100000000000000009",
+    },
+  ])("rejects a Telegram pilot with a competing source or Discord delivery (%o)", (conflict) => {
+    expect(issuesFor({ ...SAFE_ENV, TELEGRAM_SOURCE_ENABLED: true, ...conflict })).toContain(
+      "Telegram pilot requires Discord delivery and all other discovery sources to be disabled",
+    );
+  });
+
   it("keeps RSS discovery independently disabled and staging/mock only", () => {
     expect(loadConfig(SAFE_ENV).rssSource).toBeNull();
     expect(loadConfig({ ...SAFE_ENV, RSS_SOURCE_ENABLED: false }).rssSource).toBeNull();

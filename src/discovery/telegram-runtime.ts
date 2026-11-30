@@ -9,10 +9,14 @@ import {
 } from "./telegram";
 
 const SEND_WINDOW_MS = 60_000;
+const PILOT_DURATION_MS = 48 * 60 * 60 * 1_000;
+const PILOT_MAX_ATTEMPTS = 12;
 
 interface SourceState {
   next_fetch_at: string;
   fetch_token: string | null;
+  pilot_ends_at: string | null;
+  pilot_attempts: number;
   stopped: number;
   baseline_at: string | null;
   high_water_post_id: number;
@@ -39,7 +43,8 @@ export async function runTelegramSource(
     .run();
   const state = await db
     .prepare(
-      `SELECT next_fetch_at,fetch_token,stopped,baseline_at,high_water_post_id,snapshot_token,snapshot_at,pending_snapshot_json
+      `SELECT next_fetch_at,fetch_token,pilot_ends_at,pilot_attempts,stopped,baseline_at,high_water_post_id,
+              snapshot_token,snapshot_at,pending_snapshot_json
        FROM telegram_source_state WHERE source_id=?1`,
     )
     .bind(TELEGRAM_SOURCE)
@@ -47,7 +52,12 @@ export async function runTelegramSource(
   if (!state || state.stopped) return;
   if (state.pending_snapshot_json !== null) {
     await reconcileOne(db, config, state, state.pending_snapshot_json, stamp);
-  } else if (state.fetch_token === null && state.next_fetch_at <= stamp) {
+  } else if (
+    state.fetch_token === null &&
+    state.next_fetch_at <= stamp &&
+    state.pilot_attempts < PILOT_MAX_ATTEMPTS &&
+    (state.pilot_ends_at === null || state.pilot_ends_at > stamp)
+  ) {
     await poll(db, config.telegramSource, config.environment, now, fetcher, clock);
   }
 }
@@ -61,7 +71,8 @@ async function poll(
   clock: () => Date,
 ): Promise<void> {
   const token = crypto.randomUUID();
-  const sendDeadline = now.getTime() + SEND_WINDOW_MS;
+  const reservedAt = now.getTime();
+  const sendDeadline = reservedAt + SEND_WINDOW_MS;
   const pollGapMs = source.minPollSeconds * 1_000;
   // A possibly sent request can have received an access denial or an arbitrarily long
   // Retry-After. Elapsed time alone cannot release it when its outcome was never saved.
@@ -72,22 +83,36 @@ async function poll(
       )
       .bind(TELEGRAM_SOURCE, token)
       .run();
+  let pilotEndsAt: string | null;
   try {
-    const claimed = await db
+    // Spend one attempt before the GET. Keeping the charge on an unsent request also makes a
+    // lost acknowledgement safe. The first pilot response that can be reconciled is a baseline.
+    pilotEndsAt = await db
       .prepare(
-        `UPDATE telegram_source_state SET fetch_token=?1
-       WHERE source_id=?2 AND stopped=0 AND next_fetch_at<=?3 AND snapshot_token IS NULL AND fetch_token IS NULL`,
+        `UPDATE telegram_source_state SET fetch_token=?1,pilot_attempts=pilot_attempts+1,
+           initialized=CASE WHEN pilot_ends_at IS NULL THEN 0 ELSE initialized END,
+           baseline_at=CASE WHEN pilot_ends_at IS NULL THEN NULL ELSE baseline_at END,
+           pilot_ends_at=COALESCE(pilot_ends_at,?4)
+         WHERE source_id=?2 AND stopped=0 AND next_fetch_at<=?3 AND snapshot_token IS NULL AND fetch_token IS NULL
+           AND pilot_attempts<?5 AND (pilot_ends_at IS NULL OR pilot_ends_at>?3)
+         RETURNING pilot_ends_at`,
       )
-      .bind(token, TELEGRAM_SOURCE, now.toISOString())
-      .run();
-    if (!claimed.meta.changes) return;
+      .bind(
+        token,
+        TELEGRAM_SOURCE,
+        now.toISOString(),
+        new Date(reservedAt + PILOT_DURATION_MS).toISOString(),
+        PILOT_MAX_ATTEMPTS,
+      )
+      .first<string>("pilot_ends_at");
   } catch (error) {
     // The claim may have committed before a lost acknowledgement. No GET was issued here.
     await releaseUnsent();
     throw error;
   }
+  if (pilotEndsAt === null) return;
   const sendAt = clock().getTime();
-  if (sendAt < now.getTime() || sendAt >= sendDeadline) {
+  if (!(sendAt >= reservedAt && sendAt < Math.min(sendDeadline, Date.parse(pilotEndsAt)))) {
     await releaseUnsent();
     return;
   }

@@ -469,8 +469,9 @@ The parser checks the announcement format and the exact `VALID` status. It prese
 Edits and repeat deliveries cannot start another distribution for the same post. A matching code
 across sources uses the existing distribution and retains its Telegram evidence.
 
-`TELEGRAM_SOURCE_ENABLED` defaults to false. When enabled, a durable gate allows at most one
-attempt per four hours and honors longer retry delays. The Worker reserves each request in D1 before
+`TELEGRAM_SOURCE_ENABLED` defaults to false. Migration `0011` gives the staging pilot twelve
+reservations in a single 48-hour window. GETs are at least four hours apart and honor longer retry
+delays. An expired unsent reservation consumes an attempt. The Worker reserves each request in D1 before
 sending it. If the Worker knows the GET was never sent, it can release its own reservation. If the
 request may have reached the source and the result could not be saved, the outstanding reservation
 blocks subsequent GETs across restarts and flag changes. To recover, disable polling, confirm the
@@ -479,8 +480,9 @@ Only then reconcile the outstanding reservation and its cooldown before re-enabl
 
 Only posts still present in the feed can be discovered. Instance caching, outages and bursts of
 posts can delay or omit updates. The maintainer selected the bridge for the feasibility check
-and offline implementation. Recurring
-staging access and deployment remain separate operational decisions. The request budget and
+and offline implementation. The [Telegram staging pilot](telegram-staging-pilot.md) records the
+source conditions, local rehearsal, migration order and shutdown procedure. Recurring access
+through the selected relay remains unconfirmed. The request budget and
 permission for the [wosgiftcodes.com pilot](https://github.com/Tor-Production/wos-rewards-service/issues/55)
 apply only to that source.
 
