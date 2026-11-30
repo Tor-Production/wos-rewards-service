@@ -16,7 +16,6 @@ from windows_profile import profile_directory, protect
 
 
 SECRET_NAME = "TDLIB_INGEST_SECRET"
-STAGING_WORKER = "wos-rewards-service-staging"
 
 
 def staging_key(profile):
@@ -42,7 +41,7 @@ def wrangler(args):
     root = Path(__file__).resolve().parents[1]
     cli = root / "node_modules" / "wrangler" / "bin" / "wrangler.js"
     process = subprocess.run(
-        ["node", str(cli), *args, "--env", "staging", "--name", STAGING_WORKER],
+        ["node", str(cli), *args, "--config", str(root / "wrangler.jsonc"), "--env", "staging"],
         cwd=root, stdin=subprocess.DEVNULL, capture_output=True, text=True,
         encoding="utf-8", errors="replace",
         env={**os.environ, "WRANGLER_LOG_SANITIZE": "true", "WRANGLER_LOG": "log"},

@@ -9,10 +9,19 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from delivery import PilotError
-from stage_key import SECRET_NAME, staging_key, upload_pilot
+from stage_key import SECRET_NAME, staging_key, upload_pilot, wrangler
 
 
 class StageKeyTests(unittest.TestCase):
+    def test_wrangler_uses_the_configured_staging_name_once(self):
+        with patch("stage_key.subprocess.run") as run:
+            run.return_value.returncode = 0
+            wrangler(["secret", "list"])
+        args = run.call_args.args[0]
+        self.assertEqual(args[-2:], ["--env", "staging"])
+        self.assertEqual(Path(args[args.index("--config") + 1]), Path(__file__).resolve().parents[1] / "wrangler.jsonc")
+        self.assertNotIn("--name", args)
+
     @unittest.skipUnless(os.name == "nt", "Windows DPAPI")
     def test_key_is_persistent_encrypted_and_never_echoed(self):
         with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()) as output:
