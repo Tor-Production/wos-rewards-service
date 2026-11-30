@@ -207,7 +207,8 @@ class ClientTests(unittest.TestCase):
                 return {"@type": "ok"}
             return {
                 "getMe": {"id": 1, "type": {"@type": "userTypeRegular"}},
-                "getChat": chat, "getSupergroup": {"status": {"@type": "chatMemberStatusMember"}},
+                "getChats": {"chat_ids": [CHAT]}, "getChat": chat,
+                "getSupergroup": {"status": {"@type": "chatMemberStatusMember"}},
             }[method]
 
         client.call.side_effect = call

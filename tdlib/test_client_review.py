@@ -20,6 +20,7 @@ class NativeUpdates:
         self.events = deque()
         self.after_open = after_open
         self.during_open = during_open
+        self.chats_loaded = False
 
     def td_execute(self, request):
         pass
@@ -29,13 +30,18 @@ class NativeUpdates:
 
     def td_send(self, client_id, raw):
         request = json.loads(raw)
+        if request["@type"] == "getChats":
+            self.chats_loaded = True
         responses = {
             "getOption": {"@type": "optionValueString", "value": "1.8.71"},
             "getMe": {"@type": "user", "id": 1, "type": {"@type": "userTypeRegular"}},
+            "getChats": {"@type": "chats", "chat_ids": [CHAT]},
             "getChat": {"@type": "chat", "type": {"@type": "chatTypeSupergroup", "is_channel": True, "supergroup_id": 73}},
             "getSupergroup": {"@type": "supergroup", "status": {"@type": "chatMemberStatusMember"}},
             "openChat": {"@type": "ok"},
         }
+        if not self.chats_loaded:
+            responses["getChat"] = {"@type": "error", "code": 400, "message": "Chat not found"}
         if request["@type"] == "openChat":
             self.events.extend(self.during_open)
         self.events.append({**responses[request["@type"]], "@extra": request.get("@extra")})
@@ -70,7 +76,7 @@ class AccessChangeTests(unittest.TestCase):
                 with (patch.dict(os.environ, TDLIB_INGEST_SECRET="a"*40),
                       patch("listener.time.time", return_value=NOW), patch("builtins.print"),
                       patch.object(Outbox, "try_one", return_value=None) as send):
-                    with self.assertRaises(PilotError):
+                    with self.assertRaisesRegex(PilotError, "authorization changed|protects its content|left the selected channel"):
                         listen(client, profile, CHAT, {})
                     send.assert_not_called()
                 resumed = Outbox(path, 1, CHAT, 0, NOW)

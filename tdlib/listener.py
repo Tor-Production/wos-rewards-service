@@ -185,9 +185,14 @@ def joined_channel(client, chat):
     return is_joined(client.call("getSupergroup", supergroup_id=kind["supergroup_id"])["status"])
 
 
+def main_chat_ids(client):
+    # getChat is an offline lookup. A fresh TDLib process must first load the chat list.
+    return client.call("getChats", chat_list={"@type": "chatListMain"}, limit=100)["chat_ids"]
+
+
 def show_channels(client):
     channels = []
-    for chat_id in client.call("getChats", chat_list={"@type": "chatListMain"}, limit=100)["chat_ids"]:
+    for chat_id in main_chat_ids(client):
         chat = client.call("getChat", chat_id=chat_id)
         if joined_channel(client, chat):
             title = "".join(char for char in chat.get("title", "") if char.isprintable())[:100]
@@ -202,6 +207,7 @@ def show_channels(client):
 def listen(client, profile, chat_id, buffered):
     client.watched_chat = chat_id
     user = client.call("getMe")
+    main_chat_ids(client)
     chat = client.call("getChat", chat_id=chat_id)
     client.watched_supergroup = (chat.get("type") or {}).get("supergroup_id")
     if (user.get("type", {}).get("@type") != "userTypeRegular" or not joined_channel(client, chat)
