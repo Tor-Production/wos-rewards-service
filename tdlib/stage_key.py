@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import secrets
@@ -37,31 +38,44 @@ def staging_key(profile):
     return key
 
 
-def wrangler(args, *, input_value=None):
+def wrangler(args):
     root = Path(__file__).resolve().parents[1]
     cli = root / "node_modules" / "wrangler" / "bin" / "wrangler.js"
     process = subprocess.run(
         ["node", str(cli), *args, "--env", "staging", "--name", STAGING_WORKER],
-        cwd=root, input=input_value, capture_output=True, text=True,
+        cwd=root, stdin=subprocess.DEVNULL, capture_output=True, text=True,
         encoding="utf-8", errors="replace",
+        env={**os.environ, "WRANGLER_LOG_SANITIZE": "true", "WRANGLER_LOG": "log"},
     )
     if process.returncode:
         raise PilotError("Wrangler failed. Check staging authentication and version metadata.")
     return process.stdout
 
 
-def attach_key(profile, expected_version):
-    versions = json.loads(wrangler(["versions", "list", "--json"]))
-    if not versions or max(versions, key=lambda v: v["metadata"]["created_on"])["id"] != str(expected_version):
-        raise PilotError("The reviewed upload must still be the latest staging version.")
+def upload_pilot(profile, channel_id):
+    if not re.fullmatch(r"-[1-9][0-9]{0,15}", channel_id) or abs(int(channel_id)) >= 2**53:
+        raise PilotError("A negative numeric TDLib channel ID is required.")
     active = json.loads(wrangler(["secret", "list", "--format", "json"]))
-    version = json.loads(wrangler(["versions", "view", str(expected_version), "--json"]))
+    versions = json.loads(wrangler(["versions", "list", "--json"]))
+    latest = max(versions, key=lambda v: v["metadata"]["created_on"])
+    version = json.loads(wrangler(["versions", "view", latest["id"], "--json"]))
     bindings = version["resources"]["bindings"]
     if any(entry["name"] == SECRET_NAME for entry in active + bindings):
         raise PilotError("The staging binding already exists. Reuse the configured credential.")
-    result = wrangler(["versions", "secret", "put", SECRET_NAME],
-                      input_value=staging_key(profile) + "\n")
-    match = re.search(r"Created version ([0-9a-f-]{36})", result, re.IGNORECASE)
+    key = os.environ.get(SECRET_NAME) or staging_key(profile)
+    if not re.fullmatch(r"[!-~]{32,256}", key):
+        raise PilotError("Invalid staging ingest credential.")
+    # On Windows the user-profile file is delete-on-close, including on process exit.
+    # The pinned Wrangler opens it with sharing compatible with our held file handle.
+    with NamedTemporaryFile(mode="w", encoding="ascii", suffix=".json", dir=profile) as file:
+        json.dump({SECRET_NAME: key}, file)
+        file.flush()
+        result = wrangler([
+            "versions", "upload", "--var", "DISCORD_DELIVERY_ENABLED:false",
+            "--var", "TDLIB_SOURCE_ENABLED:true", "--var", f"TDLIB_CHANNEL_ID:{channel_id}",
+            "--secrets-file", file.name,
+        ])
+    match = re.search(r"Worker Version ID:\s*([0-9a-f-]{36})", result, re.IGNORECASE)
     if not match:
         raise PilotError("Inspect staging versions to identify the upload before retrying.")
     print("Staging version with credential:", UUID(match[1]))
@@ -70,13 +84,13 @@ def attach_key(profile, expected_version):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--attach-to", type=UUID, metavar="STAGING_VERSION",
-                        help="attach to a reviewed, uploaded version; leaves traffic unchanged")
+    parser.add_argument("--upload-for", metavar="CHAT_ID",
+                        help="upload this checkout, a channel ID and its first staging credential together")
     args = parser.parse_args()
     try:
         profile = profile_directory()
-        if args.attach_to:
-            attach_key(profile, args.attach_to)
+        if args.upload_for is not None:
+            upload_pilot(profile, args.upload_for)
         else:
             staging_key(profile)
             print("Local staging credential is ready.")

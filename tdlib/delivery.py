@@ -81,14 +81,18 @@ def post_candidate(payload, token, *, connection_factory=staging_connection):
             "Content-Type": "application/json", "Authorization": "Bearer " + token,
         })
         response = connection.getresponse()
-        if response.status == 429 or 500 <= response.status < 600:
+        if response.status in (408, 429) or 500 <= response.status < 600:
             raise RetryDelivery(retry_delay(response.getheader("Retry-After")),
                                 received_at=math.ceil(time.time()))
         if response.status != 202:
             raise PilotError(f"Staging returned HTTP {response.status}. Event retained; delivery paused.")
         if response.getheader("Content-Type", "").split(";")[0].strip().lower() != "application/json":
             raise PilotError("Staging returned an unexpected acknowledgement. Event retained.")
-        raw = response.read(513)
+        if response.length is not None and response.length > 512:
+            raise PilotError("Staging returned an unexpected acknowledgement. Event retained.")
+        # With a bounded Content-Length, read() reports a truncated body as IncompleteRead.
+        # read(n) may return a short body silently, which would stop the whole listener.
+        raw = response.read() if response.length is not None else response.read(513)
         try:
             body = json.loads(raw) if len(raw) <= 512 else None
         except (ValueError, UnicodeError):

@@ -7,9 +7,13 @@ if exist "%tdPython%" goto check_package
 python -m venv .wrangler\tdlib-venv || goto failed
 
 :check_package
-set /p "tdRequirement=" < tdlib\requirements.txt
-"%tdPython%" -I -c "from importlib.metadata import version; import os, sys; sys.exit('tdjson==' + version('tdjson') != os.environ['tdRequirement'])" >nul 2>nul
-if not errorlevel 1 goto ready
+for /f "usebackq eol=# tokens=1,2 delims==" %%P in ("tdlib\requirements.txt") do (
+  "%tdPython%" -I -c "from importlib.metadata import version; import sys; sys.exit(version(sys.argv[1]) != sys.argv[2])" "%%P" "%%Q" >nul 2>nul
+  if errorlevel 1 goto install
+)
+goto ready
+
+:install
 "%tdPython%" -m pip --isolated --disable-pip-version-check install --index-url https://pypi.org/simple --no-deps --only-binary=:all: -r tdlib\requirements.txt || goto failed
 
 :ready

@@ -53,6 +53,7 @@ class DeliveryTests(unittest.TestCase):
         connection = Mock()
         response = connection.getresponse.return_value
         response.status = 202
+        response.length = None
         response.getheader.return_value = "application/json; charset=utf-8"
         response.read.return_value = b'{"status":"duplicate"}'
         self.assertEqual(post_candidate(parse(message()), "synthetic", connection_factory=lambda: connection), "duplicate")
@@ -210,7 +211,8 @@ class ClientTests(unittest.TestCase):
             }[method]
 
         client.call.side_effect = call
-        client.receive.side_effect = lambda timeout: setattr(client, "auth_state", "authorizationStateClosed")
+        ticks = iter(("authorizationStateReady", "authorizationStateClosed"))
+        client.receive.side_effect = lambda timeout: setattr(client, "auth_state", next(ticks))
         send = Mock(return_value="accepted")
         try_one = Outbox.try_one
         with tempfile.TemporaryDirectory() as directory:

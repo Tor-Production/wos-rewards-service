@@ -17,7 +17,7 @@ const bindings = {
 function event() {
   return {
     chat_id: channel,
-    message_id: ((BigInt(uniqueId()) % 9_223_372_036_854_775_806n) + 1n).toString(),
+    message_id: ((BigInt(uniqueId()) % BigInt(Number.MAX_SAFE_INTEGER)) + 1n).toString(),
     code: `TDLIB_${uniqueId()}`,
     published_at: new Date().toISOString(),
   };
@@ -58,6 +58,7 @@ describe("TDLib staging push intake", () => {
     { TDLIB_SOURCE_ENABLED: "on" },
     { TDLIB_INGEST_SECRET: "short" },
     { INGESTION_SHARED_SECRET: testBearer },
+    { DISCORD_BOT_TOKEN: testBearer },
     { TELEGRAM_SOURCE_ENABLED: true },
     { RSS_SOURCE_ENABLED: true },
     { COMMUNITY_JSON_SOURCE_ENABLED: true },
@@ -69,6 +70,7 @@ describe("TDLib staging push intake", () => {
     const data = event();
     for (const invalid of [
       { ...data, message_id: 123 },
+      { ...data, message_id: "9007199254740992" },
       { ...data, message_id: "9223372036854775808" },
       { ...data, chat_id: channel.slice(1) },
       { ...data, code: "A B" },
@@ -79,6 +81,23 @@ describe("TDLib staging push intake", () => {
     ])
       expect((await post(invalid)).status).toBe(400);
     expect(await countOperations(data.code)).toBe(0);
+    expect((await post({ ...data, message_id: String(Number.MAX_SAFE_INTEGER) })).status).toBe(202);
+  });
+
+  it("keeps D1 receipt IDs canonical and within TDLib's int53 range", async () => {
+    const data = event();
+    const insert = env.STAGING_DB.prepare(`INSERT INTO tdlib_code_events
+      (event_id,chat_id,message_id,code,published_at,accepted_at,acceptance_id,status)
+      VALUES ('tdlib:' || ?1 || ':' || ?2,?1,?2,?3,?4,?4,'fixture','pending')`);
+    for (const [chatId, messageId] of [
+      [channel, "9007199254740992"],
+      [channel, "01"],
+      ["-9007199254740992", "1"],
+    ] as const) {
+      await expect(
+        insert.bind(chatId, messageId, data.code, data.published_at).run(),
+      ).rejects.toThrow(/CHECK constraint/);
+    }
   });
 
   it("freezes the player snapshot once across retries, post edits and repeated codes", async () => {

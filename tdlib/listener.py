@@ -10,12 +10,17 @@ import sqlite3
 import sys
 import time
 
+from auth_ui import QrWindow, account_password, login_method
 from delivery import FRESH_FOR, Outbox, PilotError, candidate
 from windows_profile import app_parameters, profile_directory
 
 
 def encode(value):
     return json.dumps(value, ensure_ascii=True).encode("ascii")
+
+
+class InvalidAccountPassword(PilotError):
+    """Only this specific native response permits a fresh interactive attempt."""
 
 
 class Client:
@@ -26,7 +31,10 @@ class Client:
         self.client_id = td.td_create_client_id()
         self.counter = 0
         self.auth_state = None
+        self.auth_details = {}
         self.on_message = None
+        self.watched_chat = None
+        self.watched_supergroup = None
         # Creating an ID alone does not start the native client or its authorization updates.
         td.td_send(self.client_id, encode({"@type": "getOption", "name": "version"}))
 
@@ -37,10 +45,18 @@ class Client:
         event = json.loads(raw)
         if event.get("@client_id") != self.client_id:
             return {}
-        if event.get("@type") == "updateAuthorizationState":
-            self.auth_state = event["authorization_state"]["@type"]
-        if (self.on_message and event.get("@type") in
-                ("updateNewMessage", "updateMessageSendSucceeded")):
+        kind = event.get("@type")
+        if kind == "updateAuthorizationState":
+            self.auth_details = event["authorization_state"]
+            self.auth_state = self.auth_details["@type"]
+        elif kind == "updateChatHasProtectedContent" and event["chat_id"] == self.watched_chat:
+            if event["has_protected_content"]:
+                raise PilotError("The selected channel now protects its content. Delivery stopped.")
+        elif kind == "updateSupergroup":
+            group = event["supergroup"]
+            if group["id"] == self.watched_supergroup and not is_joined(group["status"]):
+                raise PilotError("The account left the selected channel. Delivery stopped.")
+        elif self.on_message and kind in ("updateNewMessage", "updateMessageSendSucceeded"):
             self.on_message(event["message"])
         return event
 
@@ -54,58 +70,119 @@ class Client:
             if response.get("@extra") == request_id:
                 if response["@type"] == "error":
                     # TDLib's message text can include user-supplied values.
+                    if (method == "checkAuthenticationPassword" and response.get("code") == 400
+                            and response.get("message") == "PASSWORD_HASH_INVALID"):
+                        raise InvalidAccountPassword("Telegram не прийняв хмарний пароль.")
+                    if response.get("code") == 429:
+                        raise PilotError(f"Telegram тимчасово обмежив {method} (429). Спробуй пізніше.")
                     raise PilotError(f"{method} failed (TDLib {response.get('code')}).")
                 return response
         raise PilotError(f"{method} timed out.")
 
+    def request_qr(self):
+        try:
+            window = QrWindow()
+        except PilotError as error:
+            print(error)
+            return None
+        try:
+            print("У Telegram на телефоні перевір запасний акаунт. "
+                  "Налаштування → Пристрої → Підключити пристрій. "
+                  "Відскануй QR у приватному вікні. Ctrl+C скасовує вхід.")
+            self.call("requestQrCodeAuthentication", other_user_ids=[])
+        except BaseException:
+            window.close()
+            raise
+        return window
+
     def authorize(self, profile):
-        while self.auth_state != "authorizationStateReady":
-            if self.auth_state is None:
-                self.receive(1)
-                continue
-            state, self.auth_state = self.auth_state, None
-            if state == "authorizationStateWaitTdlibParameters":
-                self.call("setTdlibParameters", **app_parameters(profile),
-                          database_directory=str(profile / "database"),
-                          files_directory=str(profile / "files"), use_test_dc=False,
-                          use_file_database=False, use_chat_info_database=True,
-                          use_message_database=False, use_secret_chats=False,
-                          system_language_code="en", device_model="WoS staging on Windows",
-                          system_version="Windows", application_version="1.0")
-            elif state == "authorizationStateWaitPhoneNumber":
-                self.call("setAuthenticationPhoneNumber",
-                          phone_number=getpass.getpass("Spare account phone (+country code, hidden): ").strip())
-            elif state == "authorizationStateWaitCode":
-                self.call("checkAuthenticationCode", code=getpass.getpass("Telegram login code (hidden): ").strip())
-            elif state == "authorizationStateWaitPassword":
-                self.call("checkAuthenticationPassword", password=getpass.getpass("Telegram 2FA password (hidden): "))
-            elif state == "authorizationStateWaitEmailAddress":
-                self.call("setAuthenticationEmailAddress", email_address=getpass.getpass("Telegram login email (hidden): ").strip())
-            elif state == "authorizationStateWaitEmailCode":
-                self.call("checkAuthenticationEmailCode", code={
-                    "@type": "emailAddressAuthenticationCode", "code": getpass.getpass("Telegram email code (hidden): ").strip(),
-                })
-            elif state == "authorizationStateWaitRegistration":
-                raise PilotError("This number has no existing Telegram account. Use the signed-in spare account.")
-            else:
-                raise PilotError(f"Telegram requires an unsupported login step ({state}).")
+        qr = None
+        switched_from_password = False
+        try:
+            while self.auth_state != "authorizationStateReady":
+                if self.auth_state is None:
+                    if qr:
+                        qr.pump()
+                        self.receive(0.15)
+                    else:
+                        self.receive(1)
+                    continue
+                state, self.auth_state = self.auth_state, None
+                details, self.auth_details = self.auth_details, {}
+                if qr and state != "authorizationStateWaitOtherDeviceConfirmation":
+                    qr.close()
+                    qr = None
+                if state == "authorizationStateWaitTdlibParameters":
+                    self.call("setTdlibParameters", **app_parameters(profile),
+                              database_directory=str(profile / "database"),
+                              files_directory=str(profile / "files"), use_test_dc=False,
+                              use_file_database=False, use_chat_info_database=True,
+                              use_message_database=False, use_secret_chats=False,
+                              system_language_code="en", device_model="WoS staging on Windows",
+                              system_version="Windows", application_version="1.0")
+                elif state == "authorizationStateWaitPhoneNumber":
+                    if login_method() == "qr":
+                        qr = self.request_qr()
+                        if qr:
+                            continue
+                    self.call("setAuthenticationPhoneNumber",
+                              phone_number=getpass.getpass("Spare account phone (+country code, hidden): ").strip())
+                elif state == "authorizationStateWaitOtherDeviceConfirmation":
+                    if not qr:
+                        qr = QrWindow()
+                    qr.show(details.get("link"))
+                elif state == "authorizationStateWaitCode":
+                    self.call("checkAuthenticationCode", code=getpass.getpass("Telegram login code (hidden): ").strip())
+                elif state == "authorizationStateWaitPassword":
+                    password = account_password(details, allow_account_switch=not switched_from_password)
+                    if password is None:
+                        switched_from_password = True
+                        qr = self.request_qr()
+                        if not qr:
+                            self.auth_state, self.auth_details = state, details
+                        continue
+                    try:
+                        self.call("checkAuthenticationPassword", password=password)
+                    except InvalidAccountPassword as error:
+                        print(error, "Повтори лише якщо знаєш пароль, або скасуй через Ctrl+C.")
+                        if self.auth_state is None:
+                            self.auth_state, self.auth_details = state, details
+                elif state == "authorizationStateWaitEmailAddress":
+                    self.call("setAuthenticationEmailAddress", email_address=getpass.getpass("Telegram login email (hidden): ").strip())
+                elif state == "authorizationStateWaitEmailCode":
+                    self.call("checkAuthenticationEmailCode", code={
+                        "@type": "emailAddressAuthenticationCode", "code": getpass.getpass("Telegram email code (hidden): ").strip(),
+                    })
+                elif state == "authorizationStateWaitRegistration":
+                    raise PilotError("This number has no existing Telegram account. Use the signed-in spare account.")
+                else:
+                    raise PilotError(f"Telegram requires an unsupported login step ({state}).")
+        finally:
+            if qr:
+                qr.close()
 
     def close(self):
         self.on_message = None
+        self.watched_chat = self.watched_supergroup = None
+        if self.auth_state == "authorizationStateClosed":
+            return
         self.td.td_send(self.client_id, encode({"@type": "close"}))
         deadline = time.monotonic() + 5
         while self.auth_state != "authorizationStateClosed" and time.monotonic() < deadline:
             self.receive(0.25)
 
 
+def is_joined(status):
+    if status["@type"] in ("chatMemberStatusMember", "chatMemberStatusAdministrator"):
+        return True
+    return status["@type"] in ("chatMemberStatusCreator", "chatMemberStatusRestricted") and status.get("is_member") is True
+
+
 def joined_channel(client, chat):
     kind = chat.get("type") or {}
     if kind.get("@type") != "chatTypeSupergroup" or kind.get("is_channel") is not True:
         return False
-    status = client.call("getSupergroup", supergroup_id=kind["supergroup_id"])["status"]
-    if status["@type"] in ("chatMemberStatusMember", "chatMemberStatusAdministrator"):
-        return True
-    return status["@type"] in ("chatMemberStatusCreator", "chatMemberStatusRestricted") and status.get("is_member") is True
+    return is_joined(client.call("getSupergroup", supergroup_id=kind["supergroup_id"])["status"])
 
 
 def show_channels(client):
@@ -123,8 +200,10 @@ def show_channels(client):
 
 
 def listen(client, profile, chat_id, buffered):
+    client.watched_chat = chat_id
     user = client.call("getMe")
     chat = client.call("getChat", chat_id=chat_id)
+    client.watched_supergroup = (chat.get("type") or {}).get("supergroup_id")
     if (user.get("type", {}).get("@type") != "userTypeRegular" or not joined_channel(client, chat)
             or chat.get("has_protected_content") is True):
         raise PilotError("Select a joined broadcast channel with sharing enabled using a regular spare account.")
@@ -153,7 +232,12 @@ def listen(client, profile, chat_id, buffered):
             time.sleep(wait)
         print(f"Listening to channel {chat_id}. Publish a new test post after this line. Ctrl+C stops.", flush=True)
         while client.auth_state == "authorizationStateReady":
-            client.receive(0.5)
+            # Apply any queued access changes before flushing a previously observed post.
+            event = client.receive(0.5)
+            while event and client.auth_state == "authorizationStateReady":
+                event = client.receive(0)
+            if client.auth_state != "authorizationStateReady":
+                break
             result = outbox.try_one(token, int(time.time()))
             if result:
                 print(f"Staging delivery: {result}.", flush=True)

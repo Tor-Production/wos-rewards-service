@@ -44,7 +44,8 @@ export function loadTdlibSource(
   if (
     typeof secret !== "string" ||
     !/^[\x21-\x7e]{32,256}$/.test(secret) ||
-    secret === source.INGESTION_SHARED_SECRET
+    secret === source.INGESTION_SHARED_SECRET ||
+    secret === source.DISCORD_BOT_TOKEN
   ) {
     issues.push(
       "TDLIB_INGEST_SECRET must be a dedicated bearer secret of 32 to 256 visible ASCII characters",
@@ -61,8 +62,8 @@ function isTdlibCodeEvent(value: unknown, now: Date): value is TdlibCodeEvent {
     Object.keys(event).length !== 4 ||
     !isChatId(event.chat_id) ||
     typeof event.message_id !== "string" ||
-    !/^[1-9]\d{0,18}$/.test(event.message_id) ||
-    BigInt(event.message_id) > 9_223_372_036_854_775_807n ||
+    !/^[1-9]\d{0,15}$/.test(event.message_id) ||
+    !Number.isSafeInteger(Number(event.message_id)) ||
     !isGiftCode(event.code) ||
     !isValidCreatedAt(event.published_at, now) ||
     !event.published_at.endsWith("Z")

@@ -1,8 +1,8 @@
 -- TDLib pushes use their raw message IDs and do not share the RSSHub cursor or budget.
 CREATE TABLE tdlib_code_events (
   event_id TEXT PRIMARY KEY NOT NULL,
-  chat_id TEXT NOT NULL,
-  message_id TEXT NOT NULL,
+  chat_id TEXT NOT NULL CHECK (chat_id = printf('%lld', chat_id) AND CAST(chat_id AS INTEGER) BETWEEN -9007199254740991 AND -1),
+  message_id TEXT NOT NULL CHECK (message_id = printf('%lld', message_id) AND CAST(message_id AS INTEGER) BETWEEN 1 AND 9007199254740991),
   code TEXT NOT NULL CHECK (length(code) BETWEEN 1 AND 64 AND code NOT GLOB '*[^A-Za-z0-9_-]*'),
   published_at TEXT NOT NULL,
   accepted_at TEXT NOT NULL,
