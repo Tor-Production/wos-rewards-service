@@ -229,6 +229,13 @@ export function loadConfig(raw: unknown): AppConfig {
     summaryMaxChunks: readInteger(source, "SUMMARY_MAX_CHUNKS", 1, 100, issues),
   };
   const discordDeliveryEnabled = readBoolean(source, "DISCORD_DELIVERY_ENABLED", issues);
+  if (
+    telegramSource &&
+    (discordDeliveryEnabled || followSource || communityJsonSource || rssSource)
+  )
+    issues.push(
+      "Telegram pilot requires Discord delivery and all other discovery sources to be disabled",
+    );
   const discordBotToken = source.DISCORD_BOT_TOKEN;
   if (
     discordDeliveryEnabled === true &&
