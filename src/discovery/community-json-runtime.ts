@@ -13,7 +13,8 @@ const independentlyEligible = `EXISTS(SELECT 1 FROM discovered_code_events d
   OR EXISTS(SELECT 1 FROM manual_code_commands m
     WHERE m.code=?3 AND m.status IN ('accepted','duplicate_code'))
   OR EXISTS(SELECT 1 FROM rss_code_observations r
-    WHERE r.code=?3 AND r.source_active=1)`;
+    WHERE r.code=?3 AND r.source_active=1)
+  OR EXISTS(SELECT 1 FROM telegram_post_observations t WHERE t.code=?3 AND t.baseline=0)`;
 
 interface SourceState {
   initialized: number;

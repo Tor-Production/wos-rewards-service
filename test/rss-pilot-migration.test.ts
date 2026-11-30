@@ -83,7 +83,9 @@ it("upgrades an initialized 0008 source, drains its pending work and baselines t
   expect(await state()).toMatchObject({ pilot_attempts: 1, pilot_ends_at: endsAt });
   // Reapplication and a new Worker invocation must retain the spent reservation.
   await applyD1Migrations(db, env.TEST_MIGRATIONS);
-  expect(await db.prepare("SELECT COUNT(*) n FROM d1_migrations").first("n")).toBe(9);
+  expect(await db.prepare("SELECT COUNT(*) n FROM d1_migrations").first("n")).toBe(
+    env.TEST_MIGRATIONS.length,
+  );
 
   const baseline = [{ code: "CATCHUP9", guid: "synthetic-offline-gap" }];
   const snapshot = (items: typeof baseline) =>

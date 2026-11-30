@@ -1,0 +1,224 @@
+import type { AppConfig } from "../config";
+import { deterministicUuid } from "../ingest/identity";
+import { logTelegramFetchOutcome } from "../runtime/scheduled-lane-log";
+import {
+  fetchTelegram,
+  TELEGRAM_SOURCE,
+  type TelegramPost,
+  type TelegramSourceConfig,
+} from "./telegram";
+
+const SEND_WINDOW_MS = 60_000;
+
+interface SourceState {
+  next_fetch_at: string;
+  stopped: number;
+  baseline_at: string | null;
+  high_water_post_id: number;
+  snapshot_token: string | null;
+  snapshot_at: string | null;
+  pending_snapshot_json: string | null;
+}
+
+/** No fetch or D1 work while disabled. Each tick requests one feed or processes one durable post. */
+export async function runTelegramSource(
+  db: D1Database,
+  config: AppConfig,
+  now: Date,
+  fetcher: typeof fetch = fetch,
+  clock: () => Date = () => new Date(),
+): Promise<void> {
+  if (!config.telegramSource) return;
+  const stamp = now.toISOString();
+  await db
+    .prepare(
+      "INSERT INTO telegram_source_state(source_id,next_fetch_at) VALUES (?1,?2) ON CONFLICT DO NOTHING",
+    )
+    .bind(TELEGRAM_SOURCE, stamp)
+    .run();
+  const state = await db
+    .prepare(
+      `SELECT next_fetch_at,stopped,baseline_at,high_water_post_id,snapshot_token,snapshot_at,pending_snapshot_json
+       FROM telegram_source_state WHERE source_id=?1`,
+    )
+    .bind(TELEGRAM_SOURCE)
+    .first<SourceState>();
+  if (!state || state.stopped) return;
+  if (state.pending_snapshot_json !== null) {
+    await reconcileOne(db, config, state, state.pending_snapshot_json, stamp);
+  } else if (state.next_fetch_at <= stamp) {
+    await poll(db, config.telegramSource, config.environment, now, fetcher, clock);
+  }
+}
+
+async function poll(
+  db: D1Database,
+  source: TelegramSourceConfig,
+  environment: AppConfig["environment"],
+  now: Date,
+  fetcher: typeof fetch,
+  clock: () => Date,
+): Promise<void> {
+  const token = crypto.randomUUID();
+  const sendDeadline = now.getTime() + SEND_WINDOW_MS;
+  const pollGapMs = source.minPollSeconds * 1_000;
+  // A crash after sending leaves at least four hours after the last possible send.
+  const reservation = new Date(sendDeadline + pollGapMs).toISOString();
+  const claimed = await db
+    .prepare(
+      `UPDATE telegram_source_state SET fetch_token=?1,next_fetch_at=?2
+       WHERE source_id=?3 AND stopped=0 AND next_fetch_at<=?4 AND snapshot_token IS NULL`,
+    )
+    .bind(token, reservation, TELEGRAM_SOURCE, now.toISOString())
+    .run();
+  if (!claimed.meta.changes) return;
+  const sendAt = clock().getTime();
+  if (sendAt < now.getTime() || sendAt >= sendDeadline) return;
+
+  const result = await fetchTelegram(source, fetcher, clock);
+  const finished = new Date(Math.max(sendAt, clock().getTime()));
+  const wait = Math.max(pollGapMs, (result.retryAfterSeconds ?? 0) * 1_000);
+  const retry = new Date(finished.getTime() + wait);
+  const validRetry = retry.getUTCFullYear() <= 9999;
+  const stop = result.kind === "access_denied" || result.retryAfterInvalid || !validRetry;
+  const receivedAt = finished.toISOString();
+  const futurePost =
+    result.kind === "ok" && result.posts.some((post) => post.sourcePublishedAt > receivedAt);
+  const snapshot =
+    result.kind === "ok" && !stop && !futurePost ? JSON.stringify(result.posts) : null;
+  logTelegramFetchOutcome(
+    result.retryAfterInvalid || !validRetry
+      ? "retry_after_invalid"
+      : futurePost
+        ? "error"
+        : result.kind,
+    environment,
+  );
+  const nextFetchAt = validRetry ? retry.toISOString() : reservation;
+  const saved = await db
+    .prepare(
+      `UPDATE telegram_source_state SET next_fetch_at=?2,stopped=?3,fetch_token=NULL,
+         pending_snapshot_json=?4,snapshot_token=CASE WHEN ?4 IS NULL THEN NULL ELSE ?1 END,
+         snapshot_at=CASE WHEN ?4 IS NULL THEN NULL ELSE ?5 END
+       WHERE source_id=?6 AND fetch_token=?1 AND stopped=0`,
+    )
+    .bind(token, nextFetchAt, stop ? 1 : 0, snapshot, receivedAt, TELEGRAM_SOURCE)
+    .run();
+  // A resumed invocation can lose its token while waiting for D1. An older response
+  // must never replace a newer snapshot, but its restrictions still apply to this URL.
+  if (!saved.meta.changes && (stop || result.retryAfterSeconds != null)) {
+    await db
+      .prepare(
+        `UPDATE telegram_source_state SET stopped=MAX(stopped,?1),next_fetch_at=MAX(next_fetch_at,?2),fetch_token=NULL
+       WHERE source_id=?3`,
+      )
+      .bind(stop ? 1 : 0, nextFetchAt, TELEGRAM_SOURCE)
+      .run();
+  }
+}
+
+// Every write in the batch uses the same (snapshot, predecessor ID). Concurrent or delayed
+// reconciliation can neither replay a post nor advance a different snapshot's watermark.
+const currentSnapshot = `EXISTS (SELECT 1 FROM telegram_source_state
+    WHERE source_id='${TELEGRAM_SOURCE}' AND stopped=0 AND snapshot_token=?1 AND high_water_post_id=?2)`;
+
+async function reconcileOne(
+  db: D1Database,
+  config: AppConfig,
+  state: SourceState,
+  snapshot: string,
+  stamp: string,
+): Promise<void> {
+  const token = state.snapshot_token;
+  const seen = state.high_water_post_id;
+  // Only the validated, bounded, ascending output of fetchTelegram is persisted.
+  const posts: TelegramPost[] = JSON.parse(snapshot);
+  const post = posts.find((candidate) => candidate.postId > seen);
+  if (!post) {
+    await db
+      .prepare(
+        `UPDATE telegram_source_state SET initialized=1,baseline_at=COALESCE(baseline_at,snapshot_at),
+         snapshot_token=NULL,pending_snapshot_json=NULL,snapshot_at=NULL
+       WHERE source_id=?3 AND snapshot_token=?1 AND high_water_post_id=?2 AND stopped=0`,
+      )
+      .bind(token, seen, TELEGRAM_SOURCE)
+      .run();
+    return;
+  }
+
+  const advance = db
+    .prepare(
+      `UPDATE telegram_source_state SET high_water_post_id=?3
+     WHERE source_id=?4 AND snapshot_token=?1 AND high_water_post_id=?2 AND stopped=0`,
+    )
+    .bind(token, seen, post.postId, TELEGRAM_SOURCE);
+  // Telegram IDs are channel-local. An unseen old post in a partial/empty baseline must
+  // not become new evidence merely because its ID exceeds all previously delivered IDs.
+  if (state.baseline_at !== null && post.sourcePublishedAt <= state.baseline_at) {
+    await advance.run();
+    return;
+  }
+  const baseline = state.baseline_at === null;
+  const statements = [
+    db
+      .prepare(
+        `INSERT INTO telegram_post_observations(source_id,post_id,code,source_published_at,first_observed_at,baseline)
+     SELECT ?3,?4,?5,?6,?7,?8 WHERE ${currentSnapshot}`,
+      )
+      .bind(
+        token,
+        seen,
+        TELEGRAM_SOURCE,
+        post.postId,
+        post.code,
+        post.sourcePublishedAt,
+        state.snapshot_at,
+        baseline ? 1 : 0,
+      ),
+  ];
+
+  if (!baseline && post.code !== null) {
+    const code = post.code;
+    const marker = `telegram:wosrewards:${post.postId}`;
+    const operationId = await deterministicUuid(`distribution:${code}`);
+    const deadline = new Date(
+      Date.parse(stamp) + config.operationDeadlineSeconds * 1_000,
+    ).toISOString();
+    const context = JSON.stringify({
+      version: 1,
+      code,
+      channelId: config.discordMvpAdminChannelId,
+      maxLength: config.discordMessageMaxLength,
+      maxChunks: config.summaryMaxChunks,
+    });
+    const firstCode = `EXISTS (SELECT 1 FROM gift_codes
+      WHERE code=?3 AND source='${TELEGRAM_SOURCE}' AND first_seen_event_id=?4)`;
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO gift_codes(code,status,discovered_at,source,first_seen_event_id)
+         SELECT ?3,'active',?5,'${TELEGRAM_SOURCE}',?4 WHERE ${currentSnapshot}
+           AND NOT EXISTS (SELECT 1 FROM telegram_post_observations WHERE code=?3 AND post_id<>?6)
+         ON CONFLICT(code) DO NOTHING`,
+        )
+        .bind(token, seen, code, marker, stamp, post.postId),
+      db
+        .prepare(
+          `INSERT INTO operations(operation_id,type,trigger_kind,trigger_ref,snapshot_at,expected_count,
+           deadline_at,created_at,updated_at,summary_context)
+         SELECT ?5,'code_distribution_run','discovered_code',?3,?6,
+           CASE WHEN p.n<=2000 THEN p.n ELSE -1 END,?7,?6,?6,?8
+         FROM (SELECT COUNT(*) n FROM players) p WHERE ${currentSnapshot} AND ${firstCode}`,
+        )
+        .bind(token, seen, code, marker, operationId, stamp, deadline, context),
+      db
+        .prepare(
+          `INSERT INTO operation_players_snapshot(operation_id,player_id,display_name)
+         SELECT ?5,player_id,display_name FROM players
+         WHERE ${currentSnapshot} AND ${firstCode} ORDER BY player_id`,
+        )
+        .bind(token, seen, code, marker, operationId),
+    );
+  }
+  await db.batch([...statements, advance]);
+}

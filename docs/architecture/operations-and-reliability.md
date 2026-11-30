@@ -34,14 +34,16 @@ round-robin operation ordering, so expansion and summary do not share one slot.
 | Output | 9 | one ordered chunk, including claim, cooldown, result and completion recovery; zero requests by default, or one through an injected/explicitly enabled staging transport |
 | **Complete scheduled handler** | **39** | at most eight Queue sends and one enabled output request; no provider calls |
 
-The disabled community JSON source and RSS source run after these lanes, each with its own
-12-statement reservation. The first valid snapshot from either source records a baseline; later
-valid snapshots reconcile one code action per tick. Each source reserves a request slot before HTTP.
+The community JSON, RSS and Telegram sources run after these lanes. Each has its own
+12-statement reservation and defaults to disabled. The first accepted snapshot establishes
+a baseline. Each source reserves a request slot before HTTP.
 The community JSON minimum interval is 1,800 seconds. The
 [RSS pilot](../whiteout-provider-decision.md#bounded-staging-rss-pilot) permits one attempt
-every four hours and at most twelve in a single 48-hour window. Both sources honor a longer
-server `Retry-After` delay. Either source failure is isolated from the 39-statement reservation and the
-established lanes. Both paths are unreachable in checked-in configuration. Task 24's first
+every four hours and at most twelve in a single 48-hour window. The
+[Telegram source](../whiteout-provider-decision.md#telegram-channel-via-rsshub) reserves a separate
+four-hour interval and processes one accepted post per tick. Each source honors longer
+`Retry-After` delays. A source failure leaves the 39-statement reservation available to the
+established lanes. Task 24's first
 community fetch failed to initialize a baseline; its bounded smoke evidence is documented in
 [issue #44's follow-up](https://github.com/Tor-Production/wos-rewards-service/issues/44#issuecomment-6018614307).
 PR #49 records an offline fix and states that no deployment or live request occurred.
@@ -325,7 +327,7 @@ prevent cleanup from removing or re-enabling the evidence. No query above writes
 
 - **Scheduled-lane failures:** every caught failure in the one-minute handler emits one
   warning-level structured record with this closed JSON schema:
-  `{"event":"scheduled_lane_failed","lane":"expansion|outbox|recovery|summary|delivery|community|rss","environment":"staging","query_budget":6|8|9|10|12}`.
+  `{"event":"scheduled_lane_failed","lane":"expansion|outbox|recovery|summary|delivery|community|rss|telegram","environment":"staging","query_budget":6|8|9|10|12}`.
   The record is constructed at the log boundary from those allowlisted primitive values only;
   it never contains an exception, stack, SQL, payload, request, configuration object,
   identifier, code, raw message, credential, or session data. A throwing log sink is ignored so
@@ -345,6 +347,8 @@ prevent cleanup from removing or re-enabling the evidence. No query above writes
 - **RSS fetch outcomes:** each attempted RSS request emits `event="rss_fetch_outcome"`,
   `environment="staging"`, and an allowlisted outcome. No URL, response body, code, or exception
   text is logged; diagnostics never change the durable request gate or retry/stop behavior.
+- Each Telegram feed attempt emits `telegram_fetch_outcome` with the staging environment and one of
+  `ok`, `error`, `access_denied`, `rate_limited` or `retry_after_invalid`.
 - **Structured logs** with an explicit field allow-list: `environment`, `operation_id`,
   `operation_type`, `item_key`, `player_id`, `code`, `event_id` (correlation id), `status`,
   `reason_code`, `attempts`, `queue`, `delivery_id`, `chunk_index`, timings. The Task 09

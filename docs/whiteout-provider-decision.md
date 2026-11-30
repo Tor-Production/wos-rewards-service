@@ -437,6 +437,42 @@ Otherwise keep delivery off and preserve the records for a decision. Confirm tha
 count and RSS fetch outcomes stay unchanged after shutdown. The source's expiry rules and
 support for conditional requests remain unverified.
 
+### Telegram channel via RSSHub
+
+For [#52](https://github.com/Tor-Production/wos-rewards-service/issues/52) the maintainer selected
+`@wosrewards` and requested a test of RSSHub followed by a disabled adapter if the test succeeded.
+On 2026-11-29 the public RSSForever instance returned HTTP 200 and 6,608 bytes of RSS 2.0 XML
+without credentials. Ten entries linked to original posts, including numbers 479, 477 and 475.
+Their descriptions carried the code and its reported status. The probe observed existing posts.
+The public demo at `rsshub.app` timed out. [Public channel](https://t.me/s/wosrewards) ·
+[RSSHub route implementation](https://github.com/DIYgod/RSSHub/blob/master/lib/routes/telegram/channel.ts) ·
+[Public instance directory](https://github.com/RSSNext/rsshub-docs/blob/main/src/guide/instances.md)
+
+The staging/mock Worker accepts only the selected HTTPS feed
+`https://rsshub.rssforever.com/telegram/channel/wosrewards/includeReply=0`. The route parameter
+selects RSSHub's public web mode and filters replies. RSSForever operates the bridge independently of
+the channel publisher. Its feed identifies posts by public channel handle and numeric post ID.
+It supplies no Telegram-signed event or immutable numeric channel ID. A reassigned handle,
+compromised bridge, or channel rename requires rechecking the source before use.
+The Worker reads RSS only. It never requests Telegram HTML, item links or media.
+
+Migration `0010` stores the Telegram poll state and post observations. Apply it before deploying
+this revision with Telegram or community JSON enabled, since JSON withdrawal checks for Telegram
+evidence. The first accepted snapshot records historical post IDs and codes without changing active
+gift codes or creating work. Subsequent eligible posts must advance the channel's post ID
+and have a publication time after the baseline. The parser checks the original post URL and GUID,
+the announcement format and the exact `VALID` status. It preserves the code's case. Edits and
+repeat deliveries cannot start another distribution for the same post. A matching code across
+sources uses the existing distribution and retains its Telegram evidence.
+
+`TELEGRAM_SOURCE_ENABLED` defaults to false. When enabled, a durable gate allows at most one
+attempt per four hours and honors longer retry delays. Only posts still present in the feed can
+be discovered. Instance caching, outages and bursts of posts can delay or omit updates. The
+maintainer selected the bridge for the feasibility check and offline implementation. Recurring
+staging access and deployment remain separate operational decisions. The request budget and
+permission for the [wosgiftcodes.com pilot](https://github.com/Tor-Production/wos-rewards-service/issues/55)
+apply only to that source.
+
 ---
 
 ## 8. Explicit prohibition statement
