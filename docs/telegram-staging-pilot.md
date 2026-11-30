@@ -33,7 +33,7 @@ source is enabled. The staging provider must be mock and production redemption m
 
 ```sh
 npm run d1:migrate:local
-npm run test:worker -- test/telegram-pilot.test.ts test/telegram-poll-recovery.test.ts
+npm run test:worker -- test/telegram-pilot.test.ts test/telegram-poll-recovery.test.ts test/telegram-pilot-discord-state.test.ts
 npm exec -- wrangler deploy --env staging --dry-run --var DISCORD_DELIVERY_ENABLED:false --var TELEGRAM_SOURCE_ENABLED:false
 npm exec -- wrangler deploy --env staging --dry-run --var DISCORD_DELIVERY_ENABLED:false --var TELEGRAM_SOURCE_ENABLED:true
 ```
@@ -43,8 +43,9 @@ npm exec -- wrangler deploy --env staging --dry-run --var DISCORD_DELIVERY_ENABL
 1. Refresh the active staging version and traffic split, source and delivery flags, migration
    journal, Cron health, all three queue depths and consumer states. Record operation/item counts,
    mock provider invocations, outbox status, Discord delivery status, and active gift codes. Record
-   the original version ID. Start observing `telegram_fetch_outcome` and `scheduled_lane_failed`
-   for the Telegram lane. Investigate unexplained pending work before cutover.
+   the original version ID and the Discord counts from the query below. Start observing
+   `telegram_fetch_outcome` and `scheduled_lane_failed` for the Telegram lane. Investigate
+   unexplained pending work before cutover.
 2. Confirm the reviewed migration range against the live journal. At preparation, staging had
    only `0001`–`0008`. A normal D1 migration run would apply **0009, 0010 and 0011**.
    `0009` modifies the independent RSS state for #55. Activation requires a rollout decision
@@ -57,11 +58,32 @@ npm exec -- wrangler deploy --env staging --dry-run --var DISCORD_DELIVERY_ENABL
    expected. An upgraded source starts with zero attempts and a null deadline. Earlier cooldowns,
    denials and held requests survive. Older pending snapshots can finish under their original
    rules before the pilot begins. Review their effects before enabling Telegram.
-4. Deploy the rehearsed hold settings at 100% on `wos-rewards-service-staging`. Record this hold
-   version ID for shutdown. Verify a healthy Cron tick, healthy queues and zero Telegram fetches.
-   Then activate the rehearsed pilot settings on the same Worker. The reviewed commands above
-   identify the exact flags for each deployment. Omit `--dry-run` only at the authorized cutover.
-   Keep the existing Cron, bindings and consumers.
+4. Deploy the rehearsed hold settings at 100% on `wos-rewards-service-staging`. Record the hold
+   version ID for shutdown. Verify healthy Cron and queue processing and zero Telegram fetches.
+   A Cron invocation that started on a Discord-enabled version keeps its transport and can still
+   send. Keep Telegram off until all those invocations have finished.
+5. Establish when routing finished switching scheduled invocations to hold. Use complete,
+   version-attributed execution records to confirm completion of the old invocations. Alternatively,
+   on a plan with Cloudflare's 15-minute Cron wall-time limit, wait the full 15 minutes from the
+   **last possible start on a Discord-enabled version**. The deploy request time and the first
+   successful hold tick alone do not establish that cutoff. Stay on hold if the cutoff or completion
+   cannot be established. [Worker deployments](https://developers.cloudflare.com/workers/versions-and-deployments/#default-behavior) ·
+   [Cron duration](https://developers.cloudflare.com/workers/platform/limits/#duration) ·
+   [Plan exceptions](https://developers.cloudflare.com/workers/platform/limits/#unbound-and-bundled-plan-limits)
+6. Rerun the same Discord query after the drain. Require `claimed=0` and `dispatcher_claimed=0`,
+   including expired claims. Reconcile changes in `sent`, `pending` and `pending_attempted` against
+   the preflight and delivery outcomes. New registrations may leave unsent rows in `pending`.
+   Keep hold and preserve the rows if an attempted send has an unknown outcome. Record the
+   reconciled counts as the pilot baseline. Then activate the rehearsed pilot settings on the same
+   Worker. Omit `--dry-run` only at the authorized cutover. Keep the existing Cron and consumers.
+
+Use this read-only query for both Discord observations. It returns counts and a flag for an
+outstanding dispatcher claim. Run from the reviewed checkout in PowerShell.
+
+```powershell
+$discordStateSql = Get-Content -Raw scripts/telegram-pilot-discord-state.sql
+node node_modules/wrangler/bin/wrangler.js d1 execute STAGING_DB --env staging --remote --command $discordStateSql --json
+```
 
 ## Observation and shutdown
 
@@ -81,17 +103,40 @@ FROM telegram_source_state WHERE source_id = 'telegram-wosrewards-staging';
   replay or edit must not create a second. Check mock invocations per player and code, queues,
   outbox and Discord deliveries. Keep logs free of raw posts, credentials and player identifiers.
 - A valid longer `Retry-After` postpones the next GET. A denial or unparseable restriction stops
-  polling. A possibly sent request whose result cannot be saved retains its reservation. If it
-  remains held after its invocation ends, switch to hold and preserve the evidence. Unexpected
-  downstream effects or loss of observability also call for an immediate switch to hold.
+  polling. Use the early shutdown procedure below for an unresolved request after its invocation
+  ends, unexpected downstream effects or loss of observability.
 - At the twelfth reservation or the deadline, new GETs stop automatically. Leave the pilot version
   serving until the last in-flight GET and any accepted snapshot finish, then switch to the recorded
-  hold version. For early shutdown, switch immediately and record any unfinished work. Confirm
-  healthy ticks, unchanged attempts and zero new Telegram fetch outcomes on hold, including a tick
-  past the next eligible time where practicable. Keep all durable state for verification.
-- Before restoring ordinary Discord delivery, compare all three queues and the D1 counts again.
-  Pending or claimed deliveries, unfinished operations and newly active gift codes can still affect
-  later registrations or summaries. Keep hold until these are accounted for and any resulting
-  staging messages are authorized. Record baseline, new-post delivery and shutdown as separate
-  outcomes. If the channel published no new eligible post during the window, record that live
-  delivery is unobserved and end the pilot on schedule.
+  hold version. Confirm healthy ticks, unchanged attempts and zero further Telegram fetch outcomes,
+  including a tick past the next eligible time where practicable.
+
+### Early shutdown
+
+1. **Set `stopped=1` in staging D1 before switching to hold.** Run the single statement below.
+   It also works before the first poll creates the source row, and it is safe to repeat.
+   A Cron that read the old state must still pass the reservation check in D1.
+
+   ```powershell
+   $stopSql = Get-Content -Raw scripts/telegram-pilot-stop.sql
+   node node_modules/wrangler/bin/wrangler.js d1 execute STAGING_DB --env staging --remote --command $stopSql --json
+   ```
+
+2. Record the returned `stopped=1`, attempt count, deadline, next eligible time and whether a
+   request or snapshot was outstanding when the stop committed. Switch immediately to the
+   recorded hold version with Discord delivery off. If D1 is unavailable or the acknowledgement
+   is lost, switch to hold to limit further work, retry the same statement and verify the
+   persisted stop. Treat the interval before confirmation as unresolved.
+3. A GET reserved before the stop can still be sent or finish afterward. Use the gate query and
+   fetch outcomes to reconcile it. Confirm the attempt count stays at its value at the stop and
+   account for any longer cooldown. Preserve a held token with an unknown outcome and record any
+   pending snapshot. Keep hold until old pilot invocations have ended, then verify healthy ticks
+   with no further fetch outcomes. Leave the stop and the original budget in place.
+
+### Restoring Discord delivery
+
+Before restoring ordinary Discord delivery, compare all three queues and the D1 counts again.
+Pending or claimed deliveries, unfinished operations and newly active gift codes can still affect
+later registrations or summaries. Keep hold until these are accounted for and any resulting
+staging messages are authorized. Record baseline, new-post delivery and shutdown as separate
+outcomes. If the channel published no new eligible post during the window, record that live
+delivery is unobserved and end the pilot on schedule.

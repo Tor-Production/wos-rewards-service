@@ -1,6 +1,7 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import stopPilotSql from "../scripts/telegram-pilot-stop.sql?raw";
 import { loadConfig } from "../src/config";
 import { TELEGRAM_SOURCE } from "../src/discovery/telegram";
 import { runTelegramSource } from "../src/discovery/telegram-runtime";
@@ -40,6 +41,110 @@ beforeEach(async () => {
   );
 });
 afterEach(() => vi.restoreAllMocks());
+
+it("stops before the first Cron creates its state and stays stopped on repeated abort", async () => {
+  expect(await state()).toBeNull();
+  expect(await db.prepare(stopPilotSql).first()).toMatchObject({
+    stopped: 1,
+    pilot_attempts: 0,
+    pilot_ends_at: null,
+    request_held: 0,
+    snapshot_pending: 0,
+  });
+  const stopped = await state();
+  expect(stopped).toMatchObject({ stopped: 1, pilot_attempts: 0, pilot_ends_at: null });
+  await db.prepare(stopPilotSql).run();
+  const fetcher = vi.fn(async () => postResponse(1, "Late", 0));
+  const eligibleAt = new Date(String(stopped?.next_fetch_at));
+  await runTelegramSource(db, config, eligibleAt, fetcher, () => eligibleAt);
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(await state()).toEqual(stopped);
+});
+
+it("denies a new reservation to an enabled tick that read eligible state before the abort", async () => {
+  const fetcher = vi.fn(async () => new Response(null, { status: 503 }));
+  await tick(0, fetcher);
+  const eligible = await state();
+  expect(eligible).toMatchObject({
+    stopped: 0,
+    pilot_attempts: 1,
+    next_fetch_at: at(4).toISOString(),
+  });
+
+  // Commit the operational stop between the tick's eligibility read and its guarded UPDATE.
+  const oldInvocationDb = new Proxy(db, {
+    get(target, key) {
+      if (key !== "prepare") return Reflect.get(target, key, target);
+      return (sql: string) => {
+        const statement = target.prepare(sql);
+        if (!sql.trimStart().startsWith("SELECT")) return statement;
+        return {
+          bind: (...args: unknown[]) => ({
+            first: async () => {
+              const previous = await statement.bind(...args).first();
+              await target.prepare(stopPilotSql).run();
+              return previous;
+            },
+          }),
+        };
+      };
+    },
+  });
+  await tick(4, fetcher, oldInvocationDb);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(await state()).toEqual({ ...eligible, stopped: 1 });
+});
+
+it("retains an outstanding reservation through abort and records its eventual cooldown", async () => {
+  const started = Promise.withResolvers<void>();
+  const response = Promise.withResolvers<Response>();
+  const fetcher = vi.fn(() => {
+    started.resolve();
+    return response.promise;
+  });
+  const active = tick(0, fetcher);
+  await started.promise;
+  try {
+    const held = await state();
+    expect(held).toMatchObject({ stopped: 0, fetch_token: expect.any(String), pilot_attempts: 1 });
+    expect(await db.prepare(stopPilotSql).first()).toEqual({
+      stopped: 1,
+      pilot_attempts: 1,
+      pilot_ends_at: at(48).toISOString(),
+      next_fetch_at: at(0).toISOString(),
+      request_held: 1,
+      snapshot_pending: 0,
+    });
+    expect(await state()).toEqual({ ...held, stopped: 1 });
+  } finally {
+    response.resolve(new Response(null, { status: 429, headers: { "Retry-After": "86400" } }));
+    await active;
+  }
+  await tick(24, fetcher);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(await state()).toMatchObject({
+    stopped: 1,
+    fetch_token: null,
+    pilot_attempts: 1,
+    pilot_ends_at: at(48).toISOString(),
+    next_fetch_at: at(24).toISOString(),
+  });
+});
+
+it("preserves a pending snapshot and its cursor for inspection on early abort", async () => {
+  const fetcher = vi.fn(async () => postResponse(100, "Pending57", -1));
+  await tick(0, fetcher);
+  const pending = await state();
+  expect(pending).toMatchObject({ pilot_attempts: 1, pending_snapshot_json: expect.any(String) });
+  expect(await db.prepare(stopPilotSql).first()).toMatchObject({
+    request_held: 0,
+    snapshot_pending: 1,
+  });
+  await tick(4, fetcher);
+  expect(fetcher).toHaveBeenCalledOnce();
+  expect(await state()).toEqual({ ...pending, stopped: 1 });
+  expect((await operations()).results).toEqual([]);
+});
 
 it("limits the pilot to twelve GETs spaced four hours apart and drains the last snapshot after expiry", async () => {
   const old = vi.fn(async () => postResponse(100, "Old57", -1));
