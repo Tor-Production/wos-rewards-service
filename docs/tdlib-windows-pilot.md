@@ -53,7 +53,14 @@ Expect `Staging delivery: accepted.` and one mock distribution. A different post
 
 The listener opens the selected chat and waits for TDLib updates. Keep the PC awake, online and the terminal open during the test. The phone can be offline after authorization. The outbox retries interrupted HTTP submissions across restart and honors `Retry-After`. An unacknowledged event older than 48 hours expires locally. While the PC is asleep or disconnected, prompt delivery is unavailable and posts can be missed. [TDLib update handling](https://core.telegram.org/tdlib/getting-started#handling-updates)
 
-Press Ctrl+C to stop the local listener, then switch the Worker back to a configuration with `TDLIB_SOURCE_ENABLED=false`. Reconcile accepted events, pending outbox work and unsent Discord summaries before restoring ordinary Discord delivery. For long-term unattended use of `@wosrewards`, check the applicable basis for forwarding code data from that third-party channel. Technical acceptance with the controlled channel proves transport and deduplication. [Telegram content terms](https://telegram.org/tos/content-licensing)
+## End the private test
+
+1. Stop the listener after its staging acknowledgement. Match the Telegram chat and message ID to the accepted D1 receipt. Use its operation ID for the remaining checks.
+2. Once the mock outcomes are recorded, mark the synthetic gift code `disabled` for future registrations. Match its code, `source='tdlib-staging'` and `first_seen_event_id` to that receipt.
+3. Keep Discord delivery off while the scheduler builds the test summary. Wait for `summary_state='built'` and verify that `summary_build_cursor`, `summary_chunk_total` and the count of output rows for this operation agree. Hold every pending, unclaimed `distribution_summary` row for this operation by setting `blocked_at`, `updated_at` and a descriptive `last_error`. Verify every expected chunk is held with zero attempts and no Discord message ID.
+4. Restore the recorded staging Worker version. Confirm its traffic percentage, then verify that the held rows still have zero sends after the next scheduled run.
+
+For long-term unattended use of `@wosrewards`, check the applicable basis for forwarding code data from that third-party channel. [Telegram content terms](https://telegram.org/tos/content-licensing)
 
 ## Local verification
 
