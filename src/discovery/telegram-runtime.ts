@@ -12,6 +12,7 @@ const SEND_WINDOW_MS = 60_000;
 
 interface SourceState {
   next_fetch_at: string;
+  fetch_token: string | null;
   stopped: number;
   baseline_at: string | null;
   high_water_post_id: number;
@@ -38,7 +39,7 @@ export async function runTelegramSource(
     .run();
   const state = await db
     .prepare(
-      `SELECT next_fetch_at,stopped,baseline_at,high_water_post_id,snapshot_token,snapshot_at,pending_snapshot_json
+      `SELECT next_fetch_at,fetch_token,stopped,baseline_at,high_water_post_id,snapshot_token,snapshot_at,pending_snapshot_json
        FROM telegram_source_state WHERE source_id=?1`,
     )
     .bind(TELEGRAM_SOURCE)
@@ -46,7 +47,7 @@ export async function runTelegramSource(
   if (!state || state.stopped) return;
   if (state.pending_snapshot_json !== null) {
     await reconcileOne(db, config, state, state.pending_snapshot_json, stamp);
-  } else if (state.next_fetch_at <= stamp) {
+  } else if (state.fetch_token === null && state.next_fetch_at <= stamp) {
     await poll(db, config.telegramSource, config.environment, now, fetcher, clock);
   }
 }
@@ -62,18 +63,34 @@ async function poll(
   const token = crypto.randomUUID();
   const sendDeadline = now.getTime() + SEND_WINDOW_MS;
   const pollGapMs = source.minPollSeconds * 1_000;
-  // A crash after sending leaves at least four hours after the last possible send.
-  const reservation = new Date(sendDeadline + pollGapMs).toISOString();
-  const claimed = await db
-    .prepare(
-      `UPDATE telegram_source_state SET fetch_token=?1,next_fetch_at=?2
-       WHERE source_id=?3 AND stopped=0 AND next_fetch_at<=?4 AND snapshot_token IS NULL`,
-    )
-    .bind(token, reservation, TELEGRAM_SOURCE, now.toISOString())
-    .run();
-  if (!claimed.meta.changes) return;
+  // A possibly sent request can have received an access denial or an arbitrarily long
+  // Retry-After. Elapsed time alone cannot release it when its outcome was never saved.
+  const releaseUnsent = () =>
+    db
+      .prepare(
+        "UPDATE telegram_source_state SET fetch_token=NULL WHERE source_id=?1 AND fetch_token=?2",
+      )
+      .bind(TELEGRAM_SOURCE, token)
+      .run();
+  try {
+    const claimed = await db
+      .prepare(
+        `UPDATE telegram_source_state SET fetch_token=?1
+       WHERE source_id=?2 AND stopped=0 AND next_fetch_at<=?3 AND snapshot_token IS NULL AND fetch_token IS NULL`,
+      )
+      .bind(token, TELEGRAM_SOURCE, now.toISOString())
+      .run();
+    if (!claimed.meta.changes) return;
+  } catch (error) {
+    // The claim may have committed before a lost acknowledgement. No GET was issued here.
+    await releaseUnsent();
+    throw error;
+  }
   const sendAt = clock().getTime();
-  if (sendAt < now.getTime() || sendAt >= sendDeadline) return;
+  if (sendAt < now.getTime() || sendAt >= sendDeadline) {
+    await releaseUnsent();
+    return;
+  }
 
   const result = await fetchTelegram(source, fetcher, clock);
   const finished = new Date(Math.max(sendAt, clock().getTime()));
@@ -82,34 +99,40 @@ async function poll(
   const validRetry = retry.getUTCFullYear() <= 9999;
   const stop = result.kind === "access_denied" || result.retryAfterInvalid || !validRetry;
   const receivedAt = finished.toISOString();
-  const futurePost =
-    result.kind === "ok" && result.posts.some((post) => post.sourcePublishedAt > receivedAt);
-  const snapshot =
-    result.kind === "ok" && !stop && !futurePost ? JSON.stringify(result.posts) : null;
+  let snapshot: string | null = null;
+  if (result.kind === "ok" && !stop) {
+    const currentPosts = result.posts.filter((post) => post.sourcePublishedAt <= receivedAt);
+    // A genuinely empty feed can establish a baseline. An entirely future-dated feed cannot.
+    if (currentPosts.length > 0 || result.posts.length === 0)
+      snapshot = JSON.stringify(currentPosts);
+  }
   logTelegramFetchOutcome(
     result.retryAfterInvalid || !validRetry
       ? "retry_after_invalid"
-      : futurePost
+      : result.kind === "ok" && snapshot === null
         ? "error"
         : result.kind,
     environment,
   );
-  const nextFetchAt = validRetry ? retry.toISOString() : reservation;
+  const nextFetchAt = validRetry
+    ? retry.toISOString()
+    : new Date(finished.getTime() + pollGapMs).toISOString();
   const saved = await db
     .prepare(
-      `UPDATE telegram_source_state SET next_fetch_at=?2,stopped=?3,fetch_token=NULL,
-         pending_snapshot_json=?4,snapshot_token=CASE WHEN ?4 IS NULL THEN NULL ELSE ?1 END,
-         snapshot_at=CASE WHEN ?4 IS NULL THEN NULL ELSE ?5 END
-       WHERE source_id=?6 AND fetch_token=?1 AND stopped=0`,
+      `UPDATE telegram_source_state SET next_fetch_at=MAX(next_fetch_at,?2),stopped=MAX(stopped,?3),fetch_token=NULL,
+         pending_snapshot_json=CASE WHEN stopped=0 THEN ?4 END,
+         snapshot_token=CASE WHEN stopped=0 AND ?4 IS NOT NULL THEN ?1 END,
+         snapshot_at=CASE WHEN stopped=0 AND ?4 IS NOT NULL THEN ?5 END
+       WHERE source_id=?6 AND fetch_token=?1`,
     )
     .bind(token, nextFetchAt, stop ? 1 : 0, snapshot, receivedAt, TELEGRAM_SOURCE)
     .run();
-  // A resumed invocation can lose its token while waiting for D1. An older response
-  // must never replace a newer snapshot, but its restrictions still apply to this URL.
+  // A reviewed recovery may have replaced this owner. Carry any source restriction forward
+  // without erasing the current owner's token, changing its snapshot, or shortening its gate.
   if (!saved.meta.changes && (stop || result.retryAfterSeconds != null)) {
     await db
       .prepare(
-        `UPDATE telegram_source_state SET stopped=MAX(stopped,?1),next_fetch_at=MAX(next_fetch_at,?2),fetch_token=NULL
+        `UPDATE telegram_source_state SET stopped=MAX(stopped,?1),next_fetch_at=MAX(next_fetch_at,?2)
        WHERE source_id=?3`,
       )
       .bind(stop ? 1 : 0, nextFetchAt, TELEGRAM_SOURCE)

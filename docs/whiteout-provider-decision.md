@@ -460,15 +460,26 @@ Migration `0010` stores the Telegram poll state and post observations. Apply it 
 this revision with Telegram or community JSON enabled, since JSON withdrawal checks for Telegram
 evidence. The first accepted snapshot records historical post IDs and codes without changing active
 gift codes or creating work. Subsequent eligible posts must advance the channel's post ID
-and have a publication time after the baseline. The parser checks the original post URL and GUID,
-the announcement format and the exact `VALID` status. It preserves the code's case. Edits and
-repeat deliveries cannot start another distribution for the same post. A matching code across
-sources uses the existing distribution and retains its Telegram evidence.
+and have a publication time after the baseline. Both the parser and D1 limit post IDs to positive
+signed 32-bit integers. The Worker rejects a feed with an invalid envelope or channel. Within the
+selected channel it skips entries with invalid identity, conflicting copies of a post, and invalid
+or future publication dates. Their IDs cannot advance the cursor. Valid neighbors are processed.
+A nonempty feed consisting entirely of rejected entries cannot initialize the baseline.
+The parser checks the announcement format and the exact `VALID` status. It preserves the code's case.
+Edits and repeat deliveries cannot start another distribution for the same post. A matching code
+across sources uses the existing distribution and retains its Telegram evidence.
 
 `TELEGRAM_SOURCE_ENABLED` defaults to false. When enabled, a durable gate allows at most one
-attempt per four hours and honors longer retry delays. Only posts still present in the feed can
-be discovered. Instance caching, outages and bursts of posts can delay or omit updates. The
-maintainer selected the bridge for the feasibility check and offline implementation. Recurring
+attempt per four hours and honors longer retry delays. The Worker reserves each request in D1 before
+sending it. If the Worker knows the GET was never sent, it can release its own reservation. If the
+request may have reached the source and the result could not be saved, the outstanding reservation
+blocks subsequent GETs across restarts and flag changes. To recover, disable polling, confirm the
+in-flight invocation has ended and establish whether the source permits another request and when.
+Only then reconcile the outstanding reservation and its cooldown before re-enabling polling.
+
+Only posts still present in the feed can be discovered. Instance caching, outages and bursts of
+posts can delay or omit updates. The maintainer selected the bridge for the feasibility check
+and offline implementation. Recurring
 staging access and deployment remain separate operational decisions. The request budget and
 permission for the [wosgiftcodes.com pilot](https://github.com/Tor-Production/wos-rewards-service/issues/55)
 apply only to that source.

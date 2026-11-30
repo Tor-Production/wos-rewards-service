@@ -159,20 +159,60 @@ describe("Telegram feed polling and durable distribution", () => {
     ]);
   });
 
-  it("keeps the watermark when a future-dated post would skip subsequent legitimate posts", async () => {
+  it("processes valid neighbors immediately and keeps the next valid ID reachable", async () => {
     await snapshot(0, [post(120, "TESTEARLY", -15)]);
-    const future = vi.fn(async () =>
-      response([post(121, "TESTINWINDOW", 235), post(999, "TESTFUTURE", 241)]),
-    );
-    await tick(240, future);
-    await tick(241, future);
-    expect(future).toHaveBeenCalledOnce();
-    expect(await state()).toMatchObject({ high_water_post_id: 120, pending_snapshot_json: null });
-    expect((await operations()).results).toEqual([]);
-    await snapshot(480, [post(121, "TESTINWINDOW", 235)]);
+    await snapshot(240, [
+      post(2_147_483_648, "TESTIMPOSSIBLE", 230),
+      { ...post(800, "TESTBADDATE", 230), pubDate: "unknown" },
+      post(121, "TESTINWINDOW", 235),
+      post(999, "TESTFUTURE", 241),
+    ]);
+    expect(await state()).toMatchObject({ high_water_post_id: 121, pending_snapshot_json: null });
     expect((await operations()).results).toEqual([
       { type: "code_distribution_run", trigger_ref: "TESTINWINDOW" },
     ]);
+    await snapshot(480, [post(122, "TESTNEXT", 478)]);
+    expect(await state()).toMatchObject({ high_water_post_id: 122 });
+    expect((await operations()).results).toEqual([
+      { type: "code_distribution_run", trigger_ref: "TESTINWINDOW" },
+      { type: "code_distribution_run", trigger_ref: "TESTNEXT" },
+    ]);
+    expect(
+      (await db.prepare("SELECT post_id FROM telegram_post_observations ORDER BY post_id").all())
+        .results,
+    ).toEqual([{ post_id: 120 }, { post_id: 121 }, { post_id: 122 }]);
+  });
+
+  it("waits for a trustworthy baseline when every entry is invalid or future-dated", async () => {
+    await snapshot(0, [
+      post(900, "TESTFUTURE", 10),
+      { ...post(901, "TESTBADDATE", -5), pubDate: "unknown" },
+    ]);
+    expect(await state()).toMatchObject({
+      initialized: 0,
+      high_water_post_id: 0,
+      baseline_at: null,
+    });
+    await snapshot(240, [post(123, "TESTHISTORICAL", 235)]);
+    expect(await state()).toMatchObject({ initialized: 1, high_water_post_id: 123 });
+    expect((await operations()).results).toEqual([]);
+  });
+
+  it("enforces Telegram ID bounds in D1 and reserves zero for an empty cursor", async () => {
+    await snapshot(0, []);
+    expect(await state()).toMatchObject({ initialized: 1, high_water_post_id: 0 });
+    const cursor = db.prepare("UPDATE telegram_source_state SET high_water_post_id=?1");
+    const observation = db.prepare(
+      `INSERT INTO telegram_post_observations(source_id,post_id,source_published_at,first_observed_at,baseline)
+       SELECT source_id,?1,next_fetch_at,next_fetch_at,1 FROM telegram_source_state`,
+    );
+    for (const invalid of [-1, 1.5, 2_147_483_648]) {
+      await expect(cursor.bind(invalid).run()).rejects.toThrow(/CHECK constraint/i);
+      await expect(observation.bind(invalid).run()).rejects.toThrow(/CHECK constraint/i);
+    }
+    await expect(observation.bind(0).run()).rejects.toThrow(/CHECK constraint/i);
+    expect((await observation.bind(2_147_483_647).run()).meta.changes).toBe(1);
+    expect((await cursor.bind(2_147_483_647).run()).meta.changes).toBe(1);
   });
 
   it("preserves first-seen post content across baseline edits, malformed edits, old IDs and backfill", async () => {

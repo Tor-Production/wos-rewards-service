@@ -5,7 +5,8 @@ CREATE TABLE telegram_source_state (
   stopped INTEGER NOT NULL DEFAULT 0 CHECK (stopped IN (0,1)),
   initialized INTEGER NOT NULL DEFAULT 0 CHECK (initialized IN (0,1)),
   baseline_at TEXT,
-  high_water_post_id INTEGER NOT NULL DEFAULT 0 CHECK (high_water_post_id >= 0),
+  high_water_post_id INTEGER NOT NULL DEFAULT 0
+    CHECK (typeof(high_water_post_id)='integer' AND high_water_post_id BETWEEN 0 AND 2147483647),
   fetch_token TEXT,
   snapshot_token TEXT,
   snapshot_at TEXT,
@@ -19,7 +20,7 @@ CREATE TABLE telegram_source_state (
 -- The source identifies the channel. Telegram post IDs stay stable across edits.
 CREATE TABLE telegram_post_observations (
   source_id TEXT NOT NULL REFERENCES telegram_source_state(source_id),
-  post_id INTEGER NOT NULL CHECK (typeof(post_id)='integer' AND post_id BETWEEN 1 AND 9007199254740991),
+  post_id INTEGER NOT NULL CHECK (typeof(post_id)='integer' AND post_id BETWEEN 1 AND 2147483647),
   code TEXT CHECK (code IS NULL OR (length(code) BETWEEN 1 AND 64 AND code NOT GLOB '*[^A-Za-z0-9_-]*')),
   source_published_at TEXT NOT NULL,
   first_observed_at TEXT NOT NULL,

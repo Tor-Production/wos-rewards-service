@@ -15,7 +15,8 @@ export const TELEGRAM_MIN_POLL_SECONDS = 4 * 60 * 60;
 export const TELEGRAM_ENDPOINT =
   "https://rsshub.rssforever.com/telegram/channel/wosrewards/includeReply=0";
 const channelLink = "https://t.me/s/wosrewards";
-const postLink = /^https:\/\/t\.me\/wosrewards\/([1-9][0-9]{0,15})$/;
+const postLink = /^https:\/\/t\.me\/wosrewards\/([1-9][0-9]{0,9})$/;
+const maxTelegramPostId = 2_147_483_647;
 
 export interface TelegramSourceConfig {
   readonly endpoint: typeof TELEGRAM_ENDPOINT;
@@ -113,21 +114,31 @@ export function parseTelegramFeed(xml: string): readonly TelegramPost[] | null {
   if (!channel || field(channel, "link", 256) !== channelLink) return null;
   const items = channel.children.filter((node) => node.name === "item");
   if (items.length > RSS_MAX_ITEMS) return null;
-  const posts = new Map<number, TelegramPost>();
+  // A null entry quarantines this identity for the snapshot, regardless of duplicate order.
+  const posts = new Map<number, TelegramPost | null>();
   for (const item of items) {
-    if (Object.keys(item.attributes).length || item.text.trim()) return null;
+    if (Object.keys(item.attributes).length || item.text.trim()) continue;
     const link = field(item, "link", 256);
-    if (link === null || field(item, "guid", 256) !== link) return null;
-    const postId = Number(postLink.exec(link)?.[1]);
+    if (link === null || field(item, "guid", 256) !== link) continue;
+    const match = postLink.exec(link);
+    if (!match) continue;
+    const postId = Number(match[1]);
+    if (postId > maxTelegramPostId || posts.get(postId) === null) continue;
     const sourcePublishedAt = parseRssDate(field(item, "pubDate", 128) ?? "");
-    if (!Number.isSafeInteger(postId) || !sourcePublishedAt) return null;
+    if (!sourcePublishedAt) {
+      posts.set(postId, null);
+      continue;
+    }
     const title = field(item, "title", 512);
     const description = field(item, "description", RSS_MAX_BODY_BYTES);
     const code = title && description ? announcementCode(title, description) : null;
     const previous = posts.get(postId);
     if (previous && (previous.code !== code || previous.sourcePublishedAt !== sourcePublishedAt))
-      return null;
-    posts.set(postId, { postId, sourcePublishedAt, code });
+      posts.set(postId, null);
+    else posts.set(postId, { postId, sourcePublishedAt, code });
   }
-  return [...posts.values()].sort((a, b) => a.postId - b.postId);
+  const accepted = [...posts.values()].filter((post): post is TelegramPost => post !== null);
+  // A feed with entries but no trustworthy positions cannot establish the initial baseline.
+  if (items.length > 0 && accepted.length === 0) return null;
+  return accepted.sort((a, b) => a.postId - b.postId);
 }

@@ -70,6 +70,37 @@ describe("Telegram RSSHub feed", () => {
     ).toBeNull();
   });
 
+  it("keeps good siblings but excludes every copy of a conflicting ID, in either order", () => {
+    const good = { postId: 19, code: "Good52" };
+    const expected = [{ ...good, sourcePublishedAt: utc }];
+    for (const conflicting of [
+      { ...first, code: "Edit52" },
+      { ...first, pubDate: "Mon, 30 Nov 2026 10:00:00 GMT" },
+      { ...first, pubDate: "broken" },
+    ]) {
+      const mixed = [first, conflicting, good, first];
+      expect(parseTelegramFeed(telegramFeed(mixed))).toEqual(expected);
+      expect(parseTelegramFeed(telegramFeed(mixed.reverse()))).toEqual(expected);
+    }
+  });
+
+  it("retains valid positions from a mixed feed, including the largest Telegram message ID", () => {
+    const last = { postId: 2_147_483_647, code: "Last52" };
+    const invalid = [
+      { ...first, postId: 0 },
+      { ...first, postId: 2_147_483_648 },
+      { ...first, postId: 4_294_967_297 },
+      { ...first, postId: 25, pubDate: "invalid" },
+      { ...first, postId: 26, guid: "https://t.me/wosrewards/27" },
+      { ...first, postId: 28, link: "https://t.me/anotherchannel/28" },
+    ];
+    expect(parseTelegramFeed(telegramFeed(invalid))).toBeNull();
+    expect(parseTelegramFeed(telegramFeed([last, ...invalid, first]))).toEqual([
+      { ...first, sourcePublishedAt: utc },
+      { ...last, sourcePublishedAt: utc },
+    ]);
+  });
+
   it.each([
     "http://t.me/wosrewards/20",
     "https://t.me/anotherchannel/20",
