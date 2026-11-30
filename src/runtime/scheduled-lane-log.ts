@@ -10,6 +10,7 @@ export const SCHEDULED_LANES = [
   "delivery",
   "community",
   "rss",
+  "telegram",
 ] as const;
 
 export type ScheduledLane = (typeof SCHEDULED_LANES)[number];
@@ -100,5 +101,18 @@ export function logRssFetchOutcome(outcome: RssFetchOutcome, environment: "stagi
     else console.warn(record);
   } catch {
     // Diagnostics must not alter the request gate or retry behavior.
+  }
+}
+
+export function logTelegramFetchOutcome(
+  outcome: "ok" | "error" | "access_denied" | "rate_limited" | "retry_after_invalid",
+  environment: "staging",
+): void {
+  const record = { event: "telegram_fetch_outcome", environment, outcome };
+  try {
+    if (outcome === "ok") console.info(record);
+    else console.warn(record);
+  } catch {
+    // A failing diagnostic sink must not affect the durable poll state.
   }
 }

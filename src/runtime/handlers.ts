@@ -8,6 +8,7 @@ import {
 import { expandPage } from "../operations/distribution";
 import { runCommunityJsonSource } from "../discovery/community-json-runtime";
 import { runRssSource } from "../discovery/rss-runtime";
+import { runTelegramSource } from "../discovery/telegram-runtime";
 import { recover } from "../operations/recovery";
 import { summaryPage } from "../operations/summary";
 import { dispatchOutbox } from "../outbox/dispatcher";
@@ -35,6 +36,7 @@ export async function scheduledWork(
     fetcher?: DiscordFetch;
     communityFetcher?: typeof fetch;
     rssFetcher?: typeof fetch;
+    telegramFetcher?: typeof fetch;
   } = {},
 ): Promise<void> {
   const config = loadConfig(env);
@@ -98,6 +100,17 @@ export async function scheduledWork(
     );
   } catch {
     logScheduledLaneFailure("rss", 12, config.environment);
+  }
+  try {
+    await runTelegramSource(
+      budgetDatabase(env.STAGING_DB, 12),
+      config,
+      clock(),
+      options.telegramFetcher,
+      clock,
+    );
+  } catch {
+    logScheduledLaneFailure("telegram", 12, config.environment);
   }
 }
 

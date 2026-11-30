@@ -142,7 +142,7 @@ Remote application requires a separate staging decision.
 - `PRODUCTION_REDEMPTION_ENABLED` remains false and is rejected when enabled. No authorized
   production `WhiteoutProvider` exists. `CODE_DISCOVERY_ENABLED` defaults false independently in
   companion and Worker; enabling Follow requires its complete staging/mock tuple.
-  `COMMUNITY_JSON_SOURCE_ENABLED` and `RSS_SOURCE_ENABLED` each default to false and have independent staging/mock gates.
+  The community JSON, RSS and [Telegram](docs/whiteout-provider-decision.md#telegram-channel-via-rsshub) sources each have an independent staging/mock flag that defaults to false.
   Checked-in deployment values remain disabled; implementation does not authorize live activation.
 - All service redemption access must cross the `WhiteoutProvider` interface. The isolated Task 12
   experiment is historical evidence, not runtime routing or general authorization.

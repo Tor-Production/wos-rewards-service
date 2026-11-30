@@ -134,6 +134,7 @@ describe("loadConfig accepts the intended staging configuration", () => {
       followSource: null,
       communityJsonSource: null,
       rssSource: null,
+      telegramSource: null,
       logLevel: "info",
       discordGuildId: env.DISCORD_GUILD_ID,
       discordRegistrationChannelId: env.DISCORD_REGISTRATION_CHANNEL_ID,
@@ -266,6 +267,31 @@ describe("loadConfig rejects unsafe environments", () => {
         DISCORD_CODE_SOURCE_CHANNEL_ID: "100000000000000009",
       }).communityJsonSource,
     ).not.toBeNull();
+  });
+
+  it("enables only the selected Telegram feed in staging/mock", () => {
+    expect(
+      loadConfig({ ...SAFE_ENV, TELEGRAM_SOURCE_ENABLED: undefined }).telegramSource,
+    ).toBeNull();
+    expect(loadConfig({ ...SAFE_ENV, TELEGRAM_SOURCE_ENABLED: "true" })).toMatchObject({
+      codeDiscoveryEnabled: true,
+      followSource: null,
+      communityJsonSource: null,
+      rssSource: null,
+      telegramSource: {
+        endpoint: "https://rsshub.rssforever.com/telegram/channel/wosrewards/includeReply=0",
+        minPollSeconds: 4 * 60 * 60,
+      },
+    });
+    for (const override of [
+      { TELEGRAM_SOURCE_ENABLED: "on" },
+      { ENVIRONMENT: "production" },
+      { PROVIDER_MODE: "real" },
+    ]) {
+      expect(() => loadConfig({ ...SAFE_ENV, TELEGRAM_SOURCE_ENABLED: true, ...override })).toThrow(
+        ConfigurationError,
+      );
+    }
   });
 
   it("keeps RSS discovery independently disabled and staging/mock only", () => {

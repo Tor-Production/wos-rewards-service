@@ -19,6 +19,7 @@ import {
   type CommunityJsonSourceConfig,
 } from "./discovery/community-json";
 import { loadRssSource, type RssSourceConfig } from "./discovery/rss";
+import { loadTelegramSource, type TelegramSourceConfig } from "./discovery/telegram";
 
 import { STATE_MAX_DIGITS } from "./limits";
 
@@ -44,6 +45,7 @@ export interface AppConfig {
   readonly followSource: FollowSourceConfig | null;
   readonly communityJsonSource: CommunityJsonSourceConfig | null;
   readonly rssSource: RssSourceConfig | null;
+  readonly telegramSource: TelegramSourceConfig | null;
   readonly logLevel: LogLevel;
   readonly discordGuildId: string;
   readonly discordRegistrationChannelId: string;
@@ -145,6 +147,7 @@ export function loadConfig(raw: unknown): AppConfig {
   const followSource = loadFollowSource(source, issues);
   const communityJsonSource = loadCommunityJsonSource(source, issues);
   const rssSource = loadRssSource(source, issues);
+  const telegramSource = loadTelegramSource(source, issues);
   const discordGuildId = readDigitString(source, "DISCORD_GUILD_ID", 20, issues);
   const discordRegistrationChannelId = readDigitString(
     source,
@@ -276,10 +279,14 @@ export function loadConfig(raw: unknown): AppConfig {
     providerMode,
     productionRedemptionEnabled: false,
     codeDiscoveryEnabled:
-      followSource !== null || communityJsonSource !== null || rssSource !== null,
+      followSource !== null ||
+      communityJsonSource !== null ||
+      rssSource !== null ||
+      telegramSource !== null,
     followSource,
     communityJsonSource,
     rssSource,
+    telegramSource,
     logLevel,
     discordGuildId,
     discordRegistrationChannelId,

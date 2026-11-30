@@ -41,8 +41,8 @@ type ParsedRetryAfter = {
   readonly invalid: boolean;
 };
 
-export type RssFetchResult =
-  | ({ readonly kind: "ok"; readonly candidates: readonly RssCodeCandidate[] } & RetryInfo)
+export type RssFetchResult<T = RssCodeCandidate> =
+  | ({ readonly kind: "ok"; readonly candidates: readonly T[] } & RetryInfo)
   | ({ readonly kind: "access_denied" } & RetryInfo)
   | ({ readonly kind: "rate_limited" } & RetryInfo)
   | ({
@@ -85,6 +85,17 @@ export async function fetchRss(
   fetcher: typeof fetch = fetch,
   clock: () => Date = () => new Date(),
 ): Promise<RssFetchResult> {
+  return fetchBoundedRss(config, fetcher, clock, parseRssFeed);
+}
+
+/** One non-redirecting, bounded GET for a configured feed. No item links are followed. */
+export async function fetchBoundedRss<T>(
+  config: { readonly endpoint: string; readonly timeoutMs: number },
+  fetcher: typeof fetch,
+  clock: () => Date,
+  parse: (xml: string) => Promise<readonly T[] | null> | readonly T[] | null,
+  acceptGenericXml = false,
+): Promise<RssFetchResult<T>> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), config.timeoutMs);
   let readingBody = false;
@@ -93,7 +104,9 @@ export async function fetchRss(
     const response = await fetcher(config.endpoint, {
       method: "GET",
       redirect: "manual",
-      headers: { accept: "application/rss+xml" },
+      headers: {
+        accept: acceptGenericXml ? "application/rss+xml, application/xml" : "application/rss+xml",
+      },
       signal: controller.signal,
     });
     // Use response receipt as the lower bound for Retry-After date headers. The runtime
@@ -117,7 +130,8 @@ export async function fetchRss(
       });
 
     const contentType = response.headers.get("content-type");
-    if (!contentType || !/^application\/rss\+xml(?:\s*;|\s*$)/i.test(contentType))
+    const mimeType = contentType?.split(";", 1)[0]?.trimEnd().toLowerCase();
+    if (mimeType !== "application/rss+xml" && !(acceptGenericXml && mimeType === "application/xml"))
       return withRetry({ kind: "invalid_payload", reason: "content_type_invalid" });
 
     const contentLength = response.headers.get("content-length");
@@ -138,7 +152,7 @@ export async function fetchRss(
       body.fill(0);
     }
 
-    const candidates = await parseRssFeed(xml);
+    const candidates = await parse(xml);
     return candidates === null
       ? withRetry({ kind: "invalid_payload", reason: "schema_invalid" })
       : withRetry({ kind: "ok", candidates });
@@ -160,6 +174,12 @@ export async function fetchRss(
 
 /** Parses only the observed RSS 2.0 shape. No DTD or external-entity resolution is available. */
 export async function parseRssFeed(xml: string): Promise<readonly RssCodeCandidate[] | null> {
+  const channel = parseRssChannel(xml);
+  if (!channel) return null;
+  return parseGiftCodeItems(channel);
+}
+
+export function parseRssChannel(xml: string): XmlNode | null {
   if (new TextEncoder().encode(xml).byteLength > RSS_MAX_BODY_BYTES) return null;
   if (/<!DOCTYPE|<!ENTITY/i.test(xml)) return null;
   const root = parseXml(xml);
@@ -176,6 +196,10 @@ export async function parseRssFeed(xml: string): Promise<readonly RssCodeCandida
 
   const channel = root.children[0];
   if (Object.keys(channel.attributes).length !== 0 || channel.text.trim() !== "") return null;
+  return channel;
+}
+
+async function parseGiftCodeItems(channel: XmlNode): Promise<readonly RssCodeCandidate[] | null> {
   const allowedChannel = new Set([
     "title",
     "link",
@@ -266,7 +290,7 @@ export async function parseRssFeed(xml: string): Promise<readonly RssCodeCandida
   return candidates;
 }
 
-interface XmlNode {
+export interface XmlNode {
   readonly name: string;
   readonly attributes: Record<string, string>;
   readonly children: XmlNode[];
@@ -330,7 +354,7 @@ function parseXml(xml: string): XmlNode | null {
     if (!nameMatch) return null;
     const name = nameMatch[0];
     cursor += name.length;
-    const attributes: Record<string, string> = {};
+    const attributes: Record<string, string> = Object.create(null);
     let selfClosing = false;
     for (;;) {
       const separatorStart = cursor;
@@ -414,7 +438,7 @@ function isXmlCodePoint(point: number): boolean {
   );
 }
 
-function plainText(node: XmlNode, maxLength: number): boolean {
+export function plainText(node: XmlNode, maxLength: number): boolean {
   return (
     node.children.length === 0 &&
     node.text.trim().length > 0 &&
@@ -430,7 +454,7 @@ function textOf(parent: XmlNode, name: string): string {
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 
-function parseRssDate(value: string): string | null {
+export function parseRssDate(value: string): string | null {
   const match =
     /^(?:(Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s*)?(\d{1,2})\s+([A-Za-z]{3})\s+(\d{4})\s+(\d{2}):(\d{2})(?::(\d{2}))?\s+(GMT|UTC|UT|[+-]\d{4})$/i.exec(
       value.trim(),
