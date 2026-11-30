@@ -20,6 +20,7 @@ import {
 } from "./discovery/community-json";
 import { loadRssSource, type RssSourceConfig } from "./discovery/rss";
 import { loadTelegramSource, type TelegramSourceConfig } from "./discovery/telegram";
+import { loadTdlibSource, type TdlibSourceConfig } from "./discovery/tdlib";
 
 import { STATE_MAX_DIGITS } from "./limits";
 
@@ -46,6 +47,7 @@ export interface AppConfig {
   readonly communityJsonSource: CommunityJsonSourceConfig | null;
   readonly rssSource: RssSourceConfig | null;
   readonly telegramSource: TelegramSourceConfig | null;
+  readonly tdlibSource: TdlibSourceConfig | null;
   readonly logLevel: LogLevel;
   readonly discordGuildId: string;
   readonly discordRegistrationChannelId: string;
@@ -148,6 +150,7 @@ export function loadConfig(raw: unknown): AppConfig {
   const communityJsonSource = loadCommunityJsonSource(source, issues);
   const rssSource = loadRssSource(source, issues);
   const telegramSource = loadTelegramSource(source, issues);
+  const tdlibSource = loadTdlibSource(source, issues);
   const discordGuildId = readDigitString(source, "DISCORD_GUILD_ID", 20, issues);
   const discordRegistrationChannelId = readDigitString(
     source,
@@ -230,6 +233,13 @@ export function loadConfig(raw: unknown): AppConfig {
   };
   const discordDeliveryEnabled = readBoolean(source, "DISCORD_DELIVERY_ENABLED", issues);
   if (
+    tdlibSource &&
+    (discordDeliveryEnabled || telegramSource || followSource || communityJsonSource || rssSource)
+  )
+    issues.push(
+      "TDLib intake requires Discord delivery and all other discovery sources to be disabled",
+    );
+  if (
     telegramSource &&
     (discordDeliveryEnabled || followSource || communityJsonSource || rssSource)
   )
@@ -289,11 +299,13 @@ export function loadConfig(raw: unknown): AppConfig {
       followSource !== null ||
       communityJsonSource !== null ||
       rssSource !== null ||
-      telegramSource !== null,
+      telegramSource !== null ||
+      tdlibSource !== null,
     followSource,
     communityJsonSource,
     rssSource,
     telegramSource,
+    tdlibSource,
     logLevel,
     discordGuildId,
     discordRegistrationChannelId,

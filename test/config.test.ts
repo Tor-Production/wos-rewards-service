@@ -135,6 +135,7 @@ describe("loadConfig accepts the intended staging configuration", () => {
       communityJsonSource: null,
       rssSource: null,
       telegramSource: null,
+      tdlibSource: null,
       logLevel: "info",
       discordGuildId: env.DISCORD_GUILD_ID,
       discordRegistrationChannelId: env.DISCORD_REGISTRATION_CHANNEL_ID,

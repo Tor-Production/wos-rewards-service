@@ -1,5 +1,6 @@
 import { DISCOVERY_MAX_BODY_BYTES, isFollowCodeEvent } from "../shared/discord-follow";
 import { discordFollowSource } from "./discovery/discord-follow";
+import { handleTdlibCode } from "./discovery/tdlib";
 import { readBoundedEvent } from "./manual-code/transport";
 import { openDiscoveredDistribution } from "./operations/distribution";
 import { scheduledWork, queueWork } from "./runtime/handlers";
@@ -31,6 +32,7 @@ export default {
     }
     const path = new URL(request.url).pathname;
     if (request.method !== "POST") return errorResponse("not_found");
+    if (path === "/tdlib-code") return handleTdlibCode(request, env.STAGING_DB, config);
     if (path === "/discovered-code") return handleDiscoveredCode(request, env, config);
     if (path === "/manual-code") return handleManualCode(request, env, config);
     if (path !== "/ingest") return errorResponse("not_found");

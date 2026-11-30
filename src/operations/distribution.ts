@@ -4,6 +4,7 @@ import {
   type FollowCandidate,
 } from "../../shared/discord-follow";
 import type { AppConfig } from "../config";
+import type { TdlibCodeEvent } from "../discovery/tdlib";
 import { deterministicUuid } from "../ingest/identity";
 import { renderDisplayLabel } from "../ingest/sanitize";
 import type { ManualCodeCommandEvent, ManualCodeResult } from "../manual-code/types";
@@ -121,17 +122,8 @@ async function openEventDistribution(
   // SQL identifiers/labels are chosen only from these closed internal alternatives.
   const table = input.kind === "manual" ? "manual_code_commands" : "discovered_code_events";
   const source = input.kind === "manual" ? "manual-staging" : DISCOVERY_SOURCE;
-  const operationId = await deterministicUuid(`distribution:${code}`);
   const stamp = now.toISOString();
   const acceptanceId = crypto.randomUUID();
-  const deadline = new Date(now.getTime() + config.operationDeadlineSeconds * 1000).toISOString();
-  const context = JSON.stringify({
-    version: 1,
-    code,
-    channelId: input.kind === "manual" ? command.channel_id : config.discordMvpAdminChannelId,
-    maxLength: config.discordMessageMaxLength,
-    maxChunks: config.summaryMaxChunks,
-  });
   const canonical = `SELECT event_id FROM discovered_code_events
     WHERE source_guild_id=?5 AND source_channel_id=?6 AND source_message_id=?7 AND canonical_event_id IS NULL`;
   const marker =
@@ -179,6 +171,76 @@ async function openEventDistribution(
             stamp,
             acceptanceId,
           );
+  return commitDistribution(db, config, code, now, {
+    table,
+    source,
+    acceptanceId,
+    marker,
+    eventId: command.event_id,
+    triggerKind: "discord_event",
+    channelId: input.kind === "manual" ? command.channel_id : config.discordMvpAdminChannelId,
+  });
+}
+
+export function openTdlibDistribution(
+  db: D1Database,
+  config: AppConfig,
+  event: TdlibCodeEvent,
+  now: Date,
+): Promise<DiscoveryResult> {
+  const eventId = `tdlib:${event.chat_id}:${event.message_id}`;
+  const acceptanceId = crypto.randomUUID();
+  const marker = db
+    .prepare(
+      `INSERT INTO tdlib_code_events(event_id,chat_id,message_id,code,published_at,accepted_at,acceptance_id,status)
+     VALUES (?1,?2,?3,?4,?5,?6,?7,'pending') ON CONFLICT(event_id) DO NOTHING`,
+    )
+    .bind(
+      eventId,
+      event.chat_id,
+      event.message_id,
+      event.code,
+      event.published_at,
+      now.toISOString(),
+      acceptanceId,
+    );
+  return commitDistribution(db, config, event.code, now, {
+    table: "tdlib_code_events",
+    source: "tdlib-staging",
+    acceptanceId,
+    marker,
+    eventId,
+    triggerKind: "discovered_code",
+    channelId: config.discordMvpAdminChannelId,
+  });
+}
+
+async function commitDistribution(
+  db: D1Database,
+  config: AppConfig,
+  code: string,
+  now: Date,
+  receipt: {
+    readonly table: "manual_code_commands" | "discovered_code_events" | "tdlib_code_events";
+    readonly source: "manual-staging" | typeof DISCOVERY_SOURCE | "tdlib-staging";
+    readonly triggerKind: "discovered_code" | "discord_event";
+    readonly channelId: string;
+    readonly acceptanceId: string;
+    readonly marker: D1PreparedStatement;
+    readonly eventId: string;
+  },
+): Promise<DiscoveryResult> {
+  const { table, source, acceptanceId, marker, eventId, triggerKind } = receipt;
+  const operationId = await deterministicUuid(`distribution:${code}`);
+  const stamp = now.toISOString();
+  const deadline = new Date(now.getTime() + config.operationDeadlineSeconds * 1000).toISOString();
+  const context = JSON.stringify({
+    version: 1,
+    code,
+    channelId: receipt.channelId,
+    maxLength: config.discordMessageMaxLength,
+    maxChunks: config.summaryMaxChunks,
+  });
   try {
     await db.batch([
       marker,
@@ -192,13 +254,13 @@ async function openEventDistribution(
           )
           ON CONFLICT(code) DO NOTHING`,
         )
-        .bind(code, stamp, command.event_id, acceptanceId),
+        .bind(code, stamp, eventId, acceptanceId),
       db
         .prepare(
           `INSERT INTO operations
           (operation_id,type,trigger_kind,trigger_ref,snapshot_at,expected_count,deadline_at,
            created_at,updated_at,summary_context)
-          SELECT ?1,'code_distribution_run','discord_event',?2,?3,
+          SELECT ?1,'code_distribution_run','${triggerKind}',?2,?3,
             CASE WHEN p.n<=2000 THEN p.n ELSE -1 END,?4,?3,?3,?5
           FROM (SELECT COUNT(*) AS n FROM players) p
           WHERE EXISTS (
@@ -209,7 +271,7 @@ async function openEventDistribution(
             WHERE code=?2 AND source='${source}' AND first_seen_event_id=?6
           )`,
         )
-        .bind(operationId, code, stamp, deadline, context, command.event_id, acceptanceId),
+        .bind(operationId, code, stamp, deadline, context, eventId, acceptanceId),
       db
         .prepare(
           `INSERT INTO operation_players_snapshot(operation_id,player_id,display_name)
@@ -223,7 +285,7 @@ async function openEventDistribution(
           )
           ORDER BY p.player_id`,
         )
-        .bind(operationId, command.event_id, acceptanceId, code),
+        .bind(operationId, eventId, acceptanceId, code),
       db
         .prepare(
           `UPDATE ${table}
@@ -239,19 +301,19 @@ async function openEventDistribution(
               ) THEN ?1 ELSE NULL END
           WHERE event_id=?4 AND acceptance_id=?5 AND status='pending'`,
         )
-        .bind(operationId, code, stamp, command.event_id, acceptanceId),
+        .bind(operationId, code, stamp, eventId, acceptanceId),
     ]);
   } catch {
     const duplicate = await db
       .prepare(`SELECT acceptance_id FROM ${table} WHERE event_id=?1`)
-      .bind(command.event_id)
+      .bind(eventId)
       .first<{ acceptance_id: string }>();
     if (duplicate && duplicate.acceptance_id !== acceptanceId) return { kind: "duplicate_event" };
     throw new Error("distribution_not_accepted");
   }
   const result = await db
     .prepare(`SELECT acceptance_id,status,operation_id FROM ${table} WHERE event_id=?1`)
-    .bind(command.event_id)
+    .bind(eventId)
     .first<{ acceptance_id: string; status: string; operation_id: string | null }>();
   if (!result) throw new Error("distribution_not_accepted");
   if (result.acceptance_id !== acceptanceId) return { kind: "duplicate_event" };
