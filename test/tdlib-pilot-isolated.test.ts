@@ -1,6 +1,6 @@
 import { env, exports } from "cloudflare:workers";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { TdlibPilotWindow } from "../src/tdlib-pilot";
 
 const bearer = "synthetic-isolated-runtime-test-credential";
@@ -24,6 +24,13 @@ function post(value: ReturnType<typeof sample>, credential = bearer) {
 }
 
 describe("isolated staging TDLib pilot", () => {
+  beforeEach(async () => {
+    await runInDurableObject(stub(), async (_instance, state) => {
+      state.storage.sql.exec("DELETE FROM pilot_window");
+      await state.storage.deleteAlarm();
+    });
+  });
+
   it("limits routes, authenticates status and enforces the channel and publication floor", async () => {
     for (const route of ["/ingest", "/manual-code", "/discovered-code"]) {
       expect(
@@ -112,6 +119,102 @@ describe("isolated staging TDLib pilot", () => {
       duplicate: "duplicate",
       before: { accepted_events: 1, queued_at: null },
       after: { accepted_events: 1, queued_at: expect.any(Number) },
+    });
+  });
+
+  it.each([true, false])(
+    "recovers a legacy stranded receipt after the retry budget, queue available=%s",
+    async (available) => {
+      const target = env.PILOT_WINDOW.getByName("stranded-" + available);
+      const now = Math.floor(Date.now() / 1000);
+      const start = now - 7200;
+      const event = { ...sample("500"), published_at: new Date((now - 3602) * 1000).toISOString() };
+      await runInDurableObject(target, (_instance, state) => {
+        state.storage.sql.exec("ALTER TABLE pilot_window DROP COLUMN dispatch_failed_at");
+        state.storage.sql.exec(
+          "INSERT INTO pilot_window(id,starts_at,message_id,code,published_at,accepted_at) VALUES (1,?,?,?,?,?)",
+          start,
+          event.message_id,
+          event.code,
+          event.published_at,
+          now - 3601,
+        );
+      });
+      await evictDurableObject(target);
+      const result = await runInDurableObject(target, async (_instance, state) => {
+        const alarm = await state.storage.getAlarm();
+        let sends = 0;
+        const queue = new Proxy(env.PILOT_JOBS, {
+          get(target, key) {
+            if (key !== "send") return Reflect.get(target, key);
+            return async () => {
+              sends++;
+              if (!available) throw new Error("simulated final queue failure");
+            };
+          },
+        });
+        const pilot = new TdlibPilotWindow(state, {
+          PILOT_WINDOW: env.PILOT_WINDOW,
+          PILOT_JOBS: queue,
+          PILOT_START_UNIX: String(start),
+          TDLIB_INGEST_SECRET: bearer,
+          TDLIB_CHANNEL_ID: source,
+          TDLIB_SOURCE_ENABLED: "true",
+        });
+        await pilot.alarm();
+        const status = await pilot.status();
+        const replay = await pilot.accept(event);
+        await pilot.alarm();
+        // A job can reach the consumer even if its producer never received acknowledgement.
+        await pilot.redeem(event.message_id);
+        return { alarm, sends, status, replay, reconciled: await pilot.status() };
+      });
+      expect(result).toMatchObject({
+        alarm: expect.any(Number),
+        sends: 1,
+        replay: available ? "duplicate" : "dispatch_failed",
+        status: {
+          starts_at: start,
+          message_id: event.message_id,
+          accepted_events: 1,
+          mock_successes: 0,
+          state: available ? "accepted" : "dispatch_failed",
+          queued_at: available ? expect.any(Number) : null,
+          dispatch_failed_at: available ? null : expect.any(Number),
+        },
+        reconciled: {
+          state: "completed",
+          queued_at: expect.any(Number),
+          dispatch_failed_at: null,
+          mock_successes: 1,
+        },
+      });
+    },
+  );
+
+  it("reports terminal dispatch failure to both the listener and the status reader", async () => {
+    const event = sample("501");
+    await stub().status();
+    await runInDurableObject(stub(), (_instance, state) => {
+      state.storage.sql.exec(
+        "UPDATE pilot_window SET message_id=?,code=?,published_at=?,accepted_at=unixepoch(),dispatch_failed_at=unixepoch() WHERE id=1",
+        event.message_id,
+        event.code,
+        event.published_at,
+      );
+    });
+    const replay = await post(event);
+    expect(replay.status).toBe(410);
+    expect(await replay.json()).toEqual({ error: "pilot_dispatch_failed" });
+    const status = await exports.default.fetch("https://pilot.invalid/pilot-status", {
+      headers: { authorization: "Bearer " + bearer },
+    });
+    expect(await status.json()).toMatchObject({
+      state: "dispatch_failed",
+      accepted_events: 1,
+      queued_at: null,
+      dispatch_failed_at: expect.any(Number),
+      mock_successes: 0,
     });
   });
 

@@ -3,6 +3,7 @@
 from contextlib import closing
 from datetime import UTC, datetime
 import http.client
+import math
 import re
 import sqlite3
 import time
@@ -28,19 +29,29 @@ class IsolatedPilot:
         self.path = profile / "isolated-pilot.sqlite3"
 
     def prepare(self):
-        if self.started - time.time() > EARLY_START_SECONDS:
+        now = time.time()
+        if self.started - now > EARLY_START_SECONDS:
             raise PilotError("Start the listener at most ten minutes before the pilot's UTC start.")
+        if now >= self.deadline and not self.path.exists():
+            raise PilotExpired("The 48-hour pilot window has ended.")
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("""CREATE TABLE IF NOT EXISTS pilot_window (
                 id INTEGER PRIMARY KEY CHECK(id=1), started INTEGER NOT NULL,
                 account INTEGER, acknowledged INTEGER NOT NULL DEFAULT 0)""")
-            db.execute("INSERT OR IGNORE INTO pilot_window(id,started) VALUES(1,?)", (self.started,))
-            started, acknowledged = db.execute("SELECT started,acknowledged FROM pilot_window WHERE id=1").fetchone()
+            if now < self.deadline:
+                db.execute("INSERT OR IGNORE INTO pilot_window(id,started) VALUES(1,?)", (self.started,))
+            row = db.execute("SELECT started,acknowledged FROM pilot_window WHERE id=1").fetchone()
+            if row is None:
+                raise PilotExpired("The 48-hour pilot window has ended.")
+            started, acknowledged = row
             if started != self.started:
                 raise PilotError("This local pilot already has a different fixed UTC start.")
         if acknowledged:
             return False
         self.check_time(allow_early=True)
+        # Fix the publication floor before TDLib can deliver updates during sign-in.
+        # A late first start skips historical posts, including the partial startup second.
+        self.baseline_time = max(self.started, math.ceil(now))
         return True
 
     def check_time(self, *, allow_early=False):

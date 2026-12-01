@@ -13,7 +13,7 @@ STAGE_HOST = "wos-rewards-service-staging.chute-risk9361.workers.dev"
 FRESH_FOR = 48 * 60 * 60
 MAX_RETRY_AT = 2**63 - 1  # SQLite INTEGER horizon, equivalent to an indefinite pause.
 ANNOUNCEMENT = re.compile(
-    r"✅ New Gift Code\n━{3,32}\n🎁 Code\n├ Code: ([A-Za-z0-9_-]{1,64})\n└ Status: VALID"
+    r"✅ New Gift Code[ \n]━{3,32}\n🎁 Code\n├ Code: ([A-Za-z0-9_-]{1,64})\n└ Status: VALID"
 )
 
 

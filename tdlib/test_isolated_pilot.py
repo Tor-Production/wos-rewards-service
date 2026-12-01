@@ -2,6 +2,7 @@
 
 from contextlib import closing
 from datetime import UTC, datetime
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -11,7 +12,7 @@ from unittest.mock import Mock, patch
 
 from delivery import Outbox, PilotError, RetryDelivery, STAGE_HOST
 from isolated_pilot import CHANNEL, HOST, WINDOW_SECONDS, IsolatedPilot, PilotExpired
-from listener import Client, listen
+from listener import Client, listen, startup_buffer
 from stage_key import isolated_pilot_key, staging_key
 from test_client_review import NativeUpdates
 from test_listener import NOW, message
@@ -23,6 +24,52 @@ def utc_stamp(timestamp):
 
 
 class IsolatedPilotTests(unittest.TestCase):
+    def test_expired_first_invocation_does_not_claim_the_local_window(self):
+        with tempfile.TemporaryDirectory() as folder, patch("time.time", return_value=NOW):
+            profile = Path(folder)
+            expired = IsolatedPilot(profile, utc_stamp(NOW - WINDOW_SECONDS))
+            with self.assertRaises(PilotExpired):
+                expired.prepare()
+            self.assertFalse(expired.path.exists())
+            self.assertTrue(IsolatedPilot(profile, utc_stamp(NOW)).prepare())
+
+    def test_live_update_during_first_lookup_survives_the_new_chat_snapshot(self):
+        for initial, floor in ((NOW - 3, NOW), (NOW + 4.25, NOW + 5)):
+            with self.subTest(initial=initial), tempfile.TemporaryDirectory() as folder, patch("time.time", return_value=initial) as clock:
+                profile = Path(folder)
+                pilot = IsolatedPilot(profile, utc_stamp(NOW))
+                self.assertTrue(pilot.prepare())
+                buffered, observe = startup_buffer(CHANNEL, not_before=pilot.started)
+                live = message(22, floor, chat_id=CHANNEL)
+                prior = message(21, floor - 1, chat_id=CHANNEL)
+                native = NativeUpdates([])
+                client = Client(native, pilot=pilot)
+                client.auth_state = "authorizationStateReady"
+                client.on_message = observe
+                td_send = native.td_send
+
+                def lookup(client_id, raw):
+                    kind = json.loads(raw)["@type"]
+                    if kind == "getMe":
+                        clock.return_value = floor + 1
+                        for post in (prior, live):
+                            native.events.append({"@type": "updateNewMessage", "message": post})
+                    td_send(client_id, raw)
+                    if kind == "getChat":
+                        native.events[-1]["last_message"] = live
+
+                native.td_send = lookup
+                # The next empty receive will flush the outbox, or fail the test if
+                # the listener silently discards the update and tries to loop again.
+                idle = iter([None])
+                td_receive = native.td_receive
+                native.td_receive = lambda timeout: next(idle) if timeout == 0.5 else td_receive(timeout)
+                with (patch("builtins.print"), patch("stage_key.isolated_pilot_key", return_value="i"*43),
+                      patch.object(pilot, "send", return_value="accepted") as send):
+                    listen(client, profile, CHANNEL, buffered, pilot=pilot)
+                send.assert_called_once()
+                self.assertEqual(send.call_args.args[0]["message_id"], "22")
+
     def test_restarts_keep_the_original_window_and_reject_clock_regression(self):
         with tempfile.TemporaryDirectory() as folder, patch("time.time", return_value=NOW):
             profile = Path(folder)

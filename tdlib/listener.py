@@ -231,13 +231,14 @@ def listen(client, profile, chat_id, buffered, *, pilot=None):
         token = os.environ.get("TDLIB_INGEST_SECRET") or staging_key(profile)
     if not token or not re.fullmatch(r"[!-~]{32,256}", token):
         raise PilotError("Invalid staging ingest credential.")
-    last = chat.get("last_message") or {}
-    latest_id = 0 if last.get("sending_state") or last.get("scheduling_state") else last.get("id", 0)
-    # Use the first complete second after setup because Telegram timestamps have second resolution.
-    path = pilot.path if pilot else profile / "outbox.sqlite3"
-    baseline_time = int(time.time()) + 1
     if pilot:
-        baseline_time = max(baseline_time, pilot.started)
+        # The latest chat snapshot can already contain a live, buffered native update.
+        # Only native updates enter this outbox; the fixed publication floor excludes history.
+        path, latest_id, baseline_time = pilot.path, 0, pilot.baseline_time
+    else:
+        last = chat.get("last_message") or {}
+        latest_id = 0 if last.get("sending_state") or last.get("scheduling_state") else last.get("id", 0)
+        path, baseline_time = profile / "outbox.sqlite3", int(time.time()) + 1
     outbox = Outbox(path, user["id"], chat_id, latest_id, baseline_time)
     try:
         if pilot:

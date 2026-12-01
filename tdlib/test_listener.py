@@ -42,6 +42,14 @@ class DeliveryTests(unittest.TestCase):
             with self.subTest(changes=changes):
                 self.assertIsNone(parse(message(**changes)))
 
+    def test_announcements_with_header_and_divider_on_one_line(self):
+        text = "✅ New Gift Code ━━━━━━━━━━ \n🎁 Code \n├ Code: Sample_42 \n└ Status: VALID"
+        self.assertEqual(parse(message(text=text))["code"], "Sample_42")
+        for invalid in (text.replace("━━━━━━━━━━", "━━"), text.replace("VALID", "EXPIRED"),
+                        text.replace("New Gift Code", "Reposted Code"), text.replace("Sample_42", "two codes")):
+            with self.subTest(invalid=invalid):
+                self.assertIsNone(parse(message(text=invalid)))
+
     def test_strict_announcement_format(self):
         for text in (ANNOUNCEMENT.replace("VALID", "INVALID"), ANNOUNCEMENT + "\nmore",
                      ANNOUNCEMENT.replace("TeST_42-m", "x" * 65),

@@ -69,7 +69,7 @@ def status(profile):
             raise PilotError("Unexpected pilot status size.")
         data = json.loads(raw)
         if not isinstance(data, dict) or data.get("state") not in {
-            "disabled", "scheduled", "waiting", "accepted", "completed", "expired",
+            "disabled", "scheduled", "waiting", "accepted", "completed", "expired", "dispatch_failed",
         }:
             raise PilotError("Invalid pilot status response.")
         report = {"state": data["state"]}
@@ -79,6 +79,13 @@ def status(profile):
             if value is not None and type(value) is not int:
                 raise PilotError("Invalid pilot counter or timestamp.")
             report[field] = value
+        # Earlier pilot deployments do not include the dispatch-failure timestamp.
+        failed_at = data.get("dispatch_failed_at")
+        if (failed_at is not None and type(failed_at) is not int) or (
+            data["state"] == "dispatch_failed" and failed_at is None
+        ):
+            raise PilotError("Invalid pilot dispatch-failure timestamp.")
+        report["dispatch_failed_at"] = failed_at
         message_id = data.get("message_id")
         if message_id is not None and not re.fullmatch(r"[1-9][0-9]{0,15}", str(message_id)):
             raise PilotError("Invalid pilot message ID.")

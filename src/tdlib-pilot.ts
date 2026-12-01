@@ -6,6 +6,7 @@ import { MockWhiteoutProvider } from "./providers/mock-whiteout-provider";
 
 const sourceChannel = "-1002321668147";
 const duration = 48 * 3600;
+const queueRecoverySeconds = 3600;
 const pilotName = "wosrewards-48h-v1";
 const jobsQueue = "wos-rewards-tdlib-pilot-jobs";
 const mockPlayer = { playerId: "900000000000000001", state: "0" };
@@ -27,6 +28,7 @@ type Window = {
   accepted_at: number | null;
   queued_at: number | null;
   completed_at: number | null;
+  dispatch_failed_at: number | null;
 };
 
 function configuredStart(raw: string): number {
@@ -35,13 +37,29 @@ function configuredStart(raw: string): number {
 }
 
 export class TdlibPilotWindow extends DurableObject<PilotBindings> {
+  private dispatching: Promise<boolean> | undefined;
+
   constructor(ctx: DurableObjectState, env: PilotBindings) {
     super(ctx, env);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS pilot_window (
       id INTEGER PRIMARY KEY CHECK(id=1), starts_at INTEGER NOT NULL,
       message_id TEXT, code TEXT, published_at TEXT, accepted_at INTEGER,
-      queued_at INTEGER, completed_at INTEGER, mock_receipt TEXT
+      queued_at INTEGER, completed_at INTEGER, mock_receipt TEXT, dispatch_failed_at INTEGER
     )`);
+    const columns = ctx.storage.sql
+      .exec<{ name: string }>("PRAGMA table_info(pilot_window)")
+      .toArray();
+    if (!columns.some((column) => column.name === "dispatch_failed_at")) {
+      ctx.storage.sql.exec("ALTER TABLE pilot_window ADD COLUMN dispatch_failed_at INTEGER");
+    }
+    const row = this.window();
+    if (row?.accepted_at && !row.queued_at && !row.completed_at && !row.dispatch_failed_at) {
+      // Earlier versions could leave a receipt without a queued message or a recovery alarm.
+      ctx.blockConcurrencyWhile(async () => {
+        if ((await ctx.storage.getAlarm()) === null)
+          await ctx.storage.setAlarm(Date.now() + 60_000);
+      });
+    }
   }
 
   private window(): Window | null {
@@ -68,6 +86,7 @@ export class TdlibPilotWindow extends DurableObject<PilotBindings> {
     const armed = row !== null && configuredStart(this.env.PILOT_START_UNIX) === row.starts_at;
     let state = "disabled";
     if (row?.completed_at) state = "completed";
+    else if (row?.dispatch_failed_at) state = "dispatch_failed";
     else if (row?.accepted_at) state = "accepted";
     else if (row && armed) {
       if (now < row.starts_at) state = "scheduled";
@@ -82,11 +101,14 @@ export class TdlibPilotWindow extends DurableObject<PilotBindings> {
       accepted_at: row?.accepted_at ?? null,
       queued_at: row?.queued_at ?? null,
       completed_at: row?.completed_at ?? null,
+      dispatch_failed_at: row?.dispatch_failed_at ?? null,
       mock_successes: row?.completed_at ? 1 : 0,
     };
   }
 
-  async accept(event: TdlibCodeEvent): Promise<"accepted" | "duplicate" | "closed"> {
+  async accept(
+    event: TdlibCodeEvent,
+  ): Promise<"accepted" | "duplicate" | "closed" | "dispatch_failed"> {
     const row = this.initialize();
     if (!row || configuredStart(this.env.PILOT_START_UNIX) !== row.starts_at) return "closed";
     if (row.message_id) {
@@ -96,8 +118,7 @@ export class TdlibPilotWindow extends DurableObject<PilotBindings> {
         row.published_at !== event.published_at
       )
         return "closed";
-      await this.enqueue();
-      return "duplicate";
+      return (await this.enqueue()) ? "duplicate" : "dispatch_failed";
     }
     const published = Date.parse(event.published_at) / 1000;
     if (published < row.starts_at || published >= row.starts_at + duration) return "closed";
@@ -125,23 +146,42 @@ export class TdlibPilotWindow extends DurableObject<PilotBindings> {
       )
         return "closed";
     }
-    await this.enqueue();
+    if (!(await this.enqueue())) return "dispatch_failed";
     return changes ? "accepted" : "duplicate";
   }
 
-  private async enqueue(): Promise<void> {
+  private enqueue(): Promise<boolean> {
+    // A retry can arrive while a queue send is in flight. All callers observe its outcome.
+    this.dispatching ??= this.sendJob().finally(() => {
+      this.dispatching = undefined;
+    });
+    return this.dispatching;
+  }
+
+  private async sendJob(): Promise<boolean> {
     const row = this.window();
-    if (!row?.message_id || row.queued_at || row.completed_at) return;
-    await this.env.PILOT_JOBS.send({ message_id: row.message_id });
+    if (!row?.message_id || !row.accepted_at) throw new Error("missing_pilot_job");
+    if (row.queued_at || row.completed_at) return true;
+    if (row.dispatch_failed_at) return false;
+    try {
+      await this.env.PILOT_JOBS.send({ message_id: row.message_id });
+    } catch (error) {
+      if (Date.now() / 1000 < row.accepted_at + queueRecoverySeconds) throw error;
+      const failed = this.ctx.storage.sql.exec(
+        "UPDATE pilot_window SET dispatch_failed_at=unixepoch() WHERE id=1 AND queued_at IS NULL AND completed_at IS NULL",
+      );
+      // A delivery can reach the consumer even when the producer loses its acknowledgement.
+      return failed.rowsWritten === 0;
+    }
     this.ctx.storage.sql.exec(
       "UPDATE pilot_window SET queued_at=COALESCE(queued_at,unixepoch()) WHERE id=1",
     );
+    return true;
   }
 
   override async alarm(): Promise<void> {
     const row = this.window();
-    if (!row?.accepted_at || row.queued_at || row.completed_at) return;
-    if (Date.now() / 1000 > row.accepted_at + 3600) return;
+    if (!row?.accepted_at || row.queued_at || row.completed_at || row.dispatch_failed_at) return;
     // The next retry also survives an outage during this alarm invocation.
     await this.ctx.storage.setAlarm(Date.now() + 60_000);
     await this.enqueue();
@@ -160,7 +200,7 @@ export class TdlibPilotWindow extends DurableObject<PilotBindings> {
       if (result.outcome !== "success" || !result.providerReceipt)
         throw new Error("unexpected_mock_result");
       this.ctx.storage.sql.exec(
-        "UPDATE pilot_window SET completed_at=unixepoch(),mock_receipt=? WHERE id=1",
+        "UPDATE pilot_window SET queued_at=COALESCE(queued_at,unixepoch()),completed_at=unixepoch(),mock_receipt=?,dispatch_failed_at=NULL WHERE id=1",
         result.providerReceipt,
       );
     });
@@ -187,6 +227,8 @@ export default {
       if (event instanceof Response) return event;
       const result = await object.accept(event);
       if (result === "closed") return Response.json({ error: "pilot_closed" }, { status: 410 });
+      if (result === "dispatch_failed")
+        return Response.json({ error: "pilot_dispatch_failed" }, { status: 410 });
       return manualCodeResponse(result);
     } catch {
       return errorResponse("unavailable");
