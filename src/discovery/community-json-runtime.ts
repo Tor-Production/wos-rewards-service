@@ -31,6 +31,7 @@ interface Change {
   source_updated_at: string | null;
   source_first_seen_at: string | null;
   seen_before: number;
+  has_tdlib_events: number;
 }
 
 /** One bounded source action per Cron tick. Disabled config touches neither D1 nor network. */
@@ -202,7 +203,8 @@ async function reconcileOne(
       SELECT o.code,'removed',NULL,NULL,1 FROM community_json_code_observations o
       WHERE o.source_id=?1 AND o.source_active=1
         AND NOT EXISTS(SELECT 1 FROM feed f WHERE f.code=o.code))
-    SELECT * FROM changes ORDER BY code LIMIT 1`,
+    SELECT changes.*, EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='tdlib_code_events') AS has_tdlib_events
+    FROM changes ORDER BY code LIMIT 1`,
     )
     .bind(COMMUNITY_JSON_SOURCE, token)
     .first<Change>();
@@ -237,7 +239,7 @@ async function reconcileOne(
         .bind(token, finish, change.code),
       release(db, token, finish),
     ]);
-  } else await withdraw(db, token, finish, change.code);
+  } else await withdraw(db, token, finish, change);
 }
 
 function release(db: D1Database, token: string, stamp: string): D1PreparedStatement {
@@ -343,7 +345,17 @@ async function acceptNew(
   await db.batch(statements);
 }
 
-async function withdraw(db: D1Database, token: string, stamp: string, code: string): Promise<void> {
+async function withdraw(
+  db: D1Database,
+  token: string,
+  stamp: string,
+  change: Change,
+): Promise<void> {
+  const code = change.code;
+  // The community lane can run on the preceding schema. Keep missing TDLib tables out of its SQL.
+  const tdlibEvidence = change.has_tdlib_events
+    ? " OR EXISTS(SELECT 1 FROM tdlib_code_events WHERE code=?3 AND status IN ('accepted','duplicate_code'))"
+    : "";
   const disabled = `EXISTS(SELECT 1 FROM gift_codes g WHERE g.code=?3
     AND g.source='${COMMUNITY_JSON_SOURCE}' AND g.status='disabled')`;
   await db.batch([
@@ -358,7 +370,7 @@ async function withdraw(db: D1Database, token: string, stamp: string, code: stri
       .prepare(
         `UPDATE gift_codes SET status='disabled' WHERE code=?3
       AND source='${COMMUNITY_JSON_SOURCE}' AND status='active' AND ${owned}
-      AND NOT (${independentlyEligible})`,
+      AND NOT (${independentlyEligible}${tdlibEvidence})`,
       )
       .bind(token, stamp, code),
     db

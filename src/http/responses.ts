@@ -4,6 +4,7 @@ const ERROR_STATUS = {
   invalid_configuration: 503,
   not_found: 404,
   unauthorized: 401,
+  forbidden: 403,
   unsupported_media_type: 415,
   payload_too_large: 413,
   invalid_request: 400,

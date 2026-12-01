@@ -3,7 +3,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../src/config";
 import { runCommunityJsonSource } from "../src/discovery/community-json-runtime";
 import type { ManualCodeCommandEvent } from "../src/manual-code/types";
-import { expandPage, openDistribution } from "../src/operations/distribution";
+import {
+  expandPage,
+  openDistribution,
+  openTdlibDistribution,
+} from "../src/operations/distribution";
 import { scheduledWork } from "../src/runtime/handlers";
 import { content, discoveryEnv, followEvent, followId, sendDiscovery } from "./support/discovery";
 import { seedPlayer } from "./support/fixtures";
@@ -54,6 +58,7 @@ beforeEach(async () => {
     "rss_item_observations",
     "rss_source_state",
     "community_json_code_observations",
+    "tdlib_code_events",
     "discovered_code_events",
     "manual_code_commands",
     "redemptions",
@@ -69,6 +74,61 @@ beforeEach(async () => {
 });
 
 describe("disabled community source, real D1 and scheduler budget", () => {
+  it("can still withdraw a community-only code before the TDLib migration", async () => {
+    await db.exec("ALTER TABLE tdlib_code_events RENAME TO future_tdlib_events");
+    try {
+      await tick(0, []);
+      for (let i = 0; i < 3; i++) await tick(30, ["LegacyJSON"]);
+      expect((await code("LegacyJSON"))?.status).toBe("active");
+      for (let i = 0; i < 2; i++) await tick(60, []);
+      expect((await code("LegacyJSON"))?.status).toBe("disabled");
+    } finally {
+      await db.exec("ALTER TABLE future_tdlib_events RENAME TO tdlib_code_events");
+    }
+  });
+
+  it.each([true, false])(
+    "preserves a TDLib sighting before or after community withdrawal (%s)",
+    async (seenBeforeWithdrawal) => {
+      const gift = "MixedTDLib60";
+      const tdlibConfig = loadConfig({
+        ...env,
+        TDLIB_SOURCE_ENABLED: true,
+        TDLIB_CHANNEL_ID: "-1001234567890",
+        TDLIB_INGEST_SECRET: "synthetic-local-tdlib-test-credential",
+      });
+      const accept = () =>
+        openTdlibDistribution(
+          db,
+          tdlibConfig,
+          {
+            chat_id: "-1001234567890",
+            message_id: "1048576",
+            code: gift,
+            published_at: at(31).toISOString(),
+          },
+          at(61),
+        );
+      await tick(0, []);
+      await tick(30, [gift]);
+      await tick(30, [gift]);
+      await tick(30, [gift]);
+      if (seenBeforeWithdrawal) expect((await accept()).kind).toBe("duplicate_code");
+      await tick(60, []);
+      await tick(60, []);
+      if (!seenBeforeWithdrawal) {
+        expect((await code(gift))?.status).toBe("disabled");
+        expect((await accept()).kind).toBe("duplicate_code");
+      }
+      expect(await code(gift)).toMatchObject({
+        status: "active",
+        source: "community-json-wosc-staging",
+      });
+      expect((await observation(gift))?.source_active).toBe(0);
+      expect(await count("operations")).toBe(1);
+    },
+  );
+
   it("logs one closed failure category and preserves the request gate if logging throws", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {
       throw new Error("synthetic log sink failure");
