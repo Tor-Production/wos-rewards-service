@@ -19,10 +19,19 @@ SECRET_NAME = "TDLIB_INGEST_SECRET"
 
 
 def staging_key(profile):
-    path = profile / "staging-key.dpapi"
+    return local_key(profile / "staging-key.dpapi", create=True)
+
+
+def isolated_pilot_key(profile, *, create=True):
+    return local_key(profile / "isolated-pilot-key.dpapi", create=create)
+
+
+def local_key(path, *, create):
     if not path.exists():
+        if not create:
+            raise PilotError("The isolated pilot credential has not been provisioned.")
         # Windows rename publishes the whole file atomically and refuses to overwrite.
-        with NamedTemporaryFile(dir=profile, suffix=".dpapi.tmp", delete=False) as file:
+        with NamedTemporaryFile(dir=path.parent, suffix=".dpapi.tmp", delete=False) as file:
             temporary = Path(file.name)
             file.write(protect(secrets.token_urlsafe(32).encode("ascii")))
         try:

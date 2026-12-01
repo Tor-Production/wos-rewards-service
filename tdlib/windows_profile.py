@@ -45,7 +45,7 @@ def profile_directory():
     return directory
 
 
-def app_parameters(directory, *, reconfigure=False):
+def app_parameters(directory, *, reconfigure=False, interactive=True):
     blob = directory / "app.dpapi"
     params = {}
     if blob.exists():
@@ -54,6 +54,8 @@ def app_parameters(directory, *, reconfigure=False):
             return params
     elif (directory / "database").exists():
         raise PilotError("The application profile is missing. Restore its DPAPI file to unlock the existing session.")
+    if not interactive:
+        raise PilotError("The pilot requires an already configured and signed-in Windows profile.")
     api_id = getpass.getpass("Telegram application api_id (hidden): ").strip()
     api_hash = getpass.getpass("Telegram application api_hash (hidden): ").strip()
     if not re.fullmatch(r"[1-9][0-9]{0,9}", api_id) or int(api_id) >= 2**31:

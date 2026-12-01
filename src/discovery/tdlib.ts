@@ -73,20 +73,29 @@ function isTdlibCodeEvent(value: unknown, now: Date): value is TdlibCodeEvent {
   return age >= -60_000 && age <= 48 * 60 * 60_000;
 }
 
+export async function readTdlibCode(
+  request: Request,
+  source: TdlibSourceConfig | null,
+  now: Date,
+): Promise<Response | TdlibCodeEvent> {
+  if (!source) return errorResponse("not_found");
+  if (!(await verifyIngestionAuth(request, source.secret))) return errorResponse("unauthorized");
+  const event = await readBoundedEvent(request, 1024, (value): value is TdlibCodeEvent =>
+    isTdlibCodeEvent(value, now),
+  );
+  if (!event) return errorResponse("invalid_request");
+  if (event.chat_id !== source.chatId) return errorResponse("forbidden");
+  return event;
+}
+
 export async function handleTdlibCode(
   request: Request,
   db: D1Database,
   config: AppConfig,
 ): Promise<Response> {
-  if (!config.tdlibSource) return errorResponse("not_found");
-  if (!(await verifyIngestionAuth(request, config.tdlibSource.secret)))
-    return errorResponse("unauthorized");
   const now = new Date();
-  const event = await readBoundedEvent(request, 1024, (value): value is TdlibCodeEvent =>
-    isTdlibCodeEvent(value, now),
-  );
-  if (!event) return errorResponse("invalid_request");
-  if (event.chat_id !== config.tdlibSource.chatId) return errorResponse("forbidden");
+  const event = await readTdlibCode(request, config.tdlibSource, now);
+  if (event instanceof Response) return event;
   try {
     const result = await openTdlibDistribution(db, config, event, now);
     return manualCodeResponse(result.kind === "accepted" ? "accepted" : "duplicate");

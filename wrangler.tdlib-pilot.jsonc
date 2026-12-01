@@ -1,0 +1,30 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "wos-rewards-tdlib-pilot-staging",
+  "main": "src/tdlib-pilot.ts",
+  "compatibility_date": "2026-08-28",
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": {
+    "TDLIB_SOURCE_ENABLED": "true",
+    "TDLIB_CHANNEL_ID": "-1002321668147",
+    "PILOT_START_UNIX": "0",
+  },
+  "secrets": { "required": ["TDLIB_INGEST_SECRET"] },
+  "durable_objects": {
+    "bindings": [{ "name": "PILOT_WINDOW", "class_name": "TdlibPilotWindow" }],
+  },
+  "migrations": [{ "tag": "tdlib-window-v1", "new_sqlite_classes": ["TdlibPilotWindow"] }],
+  "queues": {
+    "producers": [{ "binding": "PILOT_JOBS", "queue": "wos-rewards-tdlib-pilot-jobs" }],
+    "consumers": [
+      {
+        "queue": "wos-rewards-tdlib-pilot-jobs",
+        "dead_letter_queue": "wos-rewards-tdlib-pilot-dlq",
+        "max_batch_size": 1,
+        "max_batch_timeout": 1,
+        "max_retries": 5,
+      },
+    ],
+  },
+}

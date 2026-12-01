@@ -8,6 +8,8 @@
  */
 declare namespace Cloudflare {
   interface Env {
+    PILOT_WINDOW: DurableObjectNamespace<import("../src/tdlib-pilot").TdlibPilotWindow>;
+    PILOT_JOBS: Queue;
     LOCAL_GATEWAY_ADAPTER: DurableObjectNamespace<
       import("../src/discord/gateway/local-durable-object").LocalDiscordGatewayAdapter
     >;
