@@ -1,9 +1,10 @@
 """A single post and a fixed 48-hour window on the dedicated staging Worker."""
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 import http.client
 import math
+import os
 import re
 import sqlite3
 import time
@@ -16,17 +17,49 @@ WINDOW_SECONDS = 48 * 60 * 60
 EARLY_START_SECONDS = 10 * 60
 
 
+class LauncherStopped(PilotError):
+    pass
+
+
 class PilotExpired(PilotError):
     pass
 
 
+@contextmanager
+def watch_launcher(pid):
+    if pid is None:
+        yield None
+        return
+    if os.name != "nt" or not 0 < pid < 2**32:
+        raise PilotError("A valid Windows launcher PID is required.")
+    import _winapi
+    try:
+        # Hold the original process object throughout the run, even if its PID is later reused.
+        handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, pid)
+    except OSError as error:
+        if error.winerror == 87:  # ERROR_INVALID_PARAMETER for an exited process
+            raise LauncherStopped("The scheduled launcher stopped.") from None
+        raise PilotError("The scheduled launcher could not be monitored.") from None
+
+    def check_launcher():
+        if _winapi.WaitForSingleObject(handle, 0) == _winapi.WAIT_OBJECT_0:
+            raise LauncherStopped("The scheduled launcher stopped.")
+
+    try:
+        check_launcher()
+        yield check_launcher
+    finally:
+        _winapi.CloseHandle(handle)
+
+
 class IsolatedPilot:
-    def __init__(self, profile, utc_start):
+    def __init__(self, profile, utc_start, *, check_launcher=None):
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", utc_start):
             raise PilotError("Supply the pilot's UTC start in YYYY-MM-DDTHH:MM:SSZ format.")
         self.started = int(datetime.strptime(utc_start, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp())
         self.deadline = self.started + WINDOW_SECONDS
         self.path = profile / "isolated-pilot.sqlite3"
+        self.check_launcher = check_launcher
 
     def prepare(self):
         now = time.time()
@@ -55,6 +88,8 @@ class IsolatedPilot:
         return True
 
     def check_time(self, *, allow_early=False):
+        if self.check_launcher:
+            self.check_launcher()
         now = time.time()
         earliest = self.started - EARLY_START_SECONDS if allow_early else self.started
         if now < earliest:

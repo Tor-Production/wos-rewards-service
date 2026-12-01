@@ -14,5 +14,5 @@ if (!(Test-Path -LiteralPath $python -PathType Leaf)) {
 }
 
 # The pilot command only writes status messages. Telegram login remains interactive and separate.
-& $python -E -s -B -u $listener pilot --started-at $StartedAt >> $log 2>&1
+& $python -E -s -B -u $listener pilot --started-at $StartedAt --parent-pid $PID >> $log 2>&1
 exit $LASTEXITCODE
