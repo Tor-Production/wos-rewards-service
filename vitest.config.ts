@@ -95,7 +95,13 @@ export default defineConfig(async () => {
     ],
     test: {
       // Node-only companion and experiment suites use their own Vitest configs.
-      exclude: [...configDefaults.exclude, "companion/**", "experiments/**", "dist/**"],
+      exclude: [
+        ...configDefaults.exclude,
+        "companion/**",
+        "experiments/**",
+        "dist/**",
+        "test/tdlib-pilot-isolated.test.ts",
+      ],
       // A Workers pool is substantially heavier than a normal Vitest worker. Keep high-core
       // developer machines and CI runners from trying to boot every test file at once.
       maxWorkers: 1,

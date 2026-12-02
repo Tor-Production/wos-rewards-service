@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import contextmanager
+from datetime import UTC, datetime
 import getpass
 import json
 import os
@@ -12,6 +13,7 @@ import time
 
 from auth_ui import QrWindow, account_password, login_method
 from delivery import FRESH_FOR, Outbox, PilotError, candidate
+from isolated_pilot import CHANNEL, IsolatedPilot, LauncherStopped, PilotExpired, watch_launcher
 from windows_profile import app_parameters, profile_directory
 
 
@@ -24,8 +26,9 @@ class InvalidAccountPassword(PilotError):
 
 
 class Client:
-    def __init__(self, td):
+    def __init__(self, td, *, pilot=None):
         self.td = td
+        self.pilot = pilot
         td.td_execute(encode({"@type": "setLogStream", "log_stream": {"@type": "logStreamEmpty"}}))
         td.td_execute(encode({"@type": "setLogVerbosityLevel", "new_verbosity_level": 0}))
         self.client_id = td.td_create_client_id()
@@ -39,7 +42,11 @@ class Client:
         td.td_send(self.client_id, encode({"@type": "getOption", "name": "version"}))
 
     def receive(self, timeout):
+        if self.pilot:
+            self.pilot.check_time(allow_early=True)
         raw = self.td.td_receive(timeout)
+        if self.pilot:
+            self.pilot.check_time(allow_early=True)
         if not raw:
             return {}
         event = json.loads(raw)
@@ -95,7 +102,7 @@ class Client:
             raise
         return window
 
-    def authorize(self, profile):
+    def authorize(self, profile, *, interactive=True):
         qr = None
         switched_from_password = False
         try:
@@ -109,11 +116,13 @@ class Client:
                     continue
                 state, self.auth_state = self.auth_state, None
                 details, self.auth_details = self.auth_details, {}
+                if not interactive and state != "authorizationStateWaitTdlibParameters":
+                    raise PilotError("The pilot session requires sign-in in a private interactive terminal.")
                 if qr and state != "authorizationStateWaitOtherDeviceConfirmation":
                     qr.close()
                     qr = None
                 if state == "authorizationStateWaitTdlibParameters":
-                    self.call("setTdlibParameters", **app_parameters(profile),
+                    self.call("setTdlibParameters", **app_parameters(profile, interactive=interactive),
                               database_directory=str(profile / "database"),
                               files_directory=str(profile / "files"), use_test_dc=False,
                               use_file_database=False, use_chat_info_database=True,
@@ -162,6 +171,7 @@ class Client:
                 qr.close()
 
     def close(self):
+        self.pilot = None
         self.on_message = None
         self.watched_chat = self.watched_supergroup = None
         if self.auth_state == "authorizationStateClosed":
@@ -204,7 +214,7 @@ def show_channels(client):
         print("No channels found. Join or open the test channel on your phone and try again.")
 
 
-def listen(client, profile, chat_id, buffered):
+def listen(client, profile, chat_id, buffered, *, pilot=None):
     client.watched_chat = chat_id
     user = client.call("getMe")
     main_chat_ids(client)
@@ -213,17 +223,26 @@ def listen(client, profile, chat_id, buffered):
     if (user.get("type", {}).get("@type") != "userTypeRegular" or not joined_channel(client, chat)
             or chat.get("has_protected_content") is True):
         raise PilotError("Select a joined broadcast channel with sharing enabled using a regular spare account.")
-    token = os.environ.get("TDLIB_INGEST_SECRET")
-    if not token:
+    if pilot:
+        from stage_key import isolated_pilot_key
+        token = isolated_pilot_key(profile, create=False)
+    else:
         from stage_key import staging_key
-        token = staging_key(profile)
+        token = os.environ.get("TDLIB_INGEST_SECRET") or staging_key(profile)
     if not token or not re.fullmatch(r"[!-~]{32,256}", token):
         raise PilotError("Invalid staging ingest credential.")
-    last = chat.get("last_message") or {}
-    latest_id = 0 if last.get("sending_state") or last.get("scheduling_state") else last.get("id", 0)
-    # Use the first complete second after setup because Telegram timestamps have second resolution.
-    outbox = Outbox(profile / "outbox.sqlite3", user["id"], chat_id, latest_id, int(time.time()) + 1)
+    if pilot:
+        # The latest chat snapshot can already contain a live, buffered native update.
+        # Only native updates enter this outbox; the fixed publication floor excludes history.
+        path, latest_id, baseline_time = pilot.path, 0, pilot.baseline_time
+    else:
+        last = chat.get("last_message") or {}
+        latest_id = 0 if last.get("sending_state") or last.get("scheduling_state") else last.get("id", 0)
+        path, baseline_time = profile / "outbox.sqlite3", int(time.time()) + 1
+    outbox = Outbox(path, user["id"], chat_id, latest_id, baseline_time)
     try:
+        if pilot:
+            pilot.bind(outbox)
         # TDLib provides the full channel update stream only while that chat is open.
         # The operator selected this chat explicitly; the client closes at the end of the pilot.
         client.call("openChat", chat_id=chat_id)
@@ -231,12 +250,21 @@ def listen(client, profile, chat_id, buffered):
             outbox.enqueue(event)
         buffered.clear()
         client.on_message = outbox.observe
-        wait = outbox.baseline_time - time.time()
-        if wait > 1:
-            raise PilotError("Check the system clock. It precedes the saved pilot baseline.")
-        if wait > 0:
-            time.sleep(wait)
-        print(f"Listening to channel {chat_id}. Publish a new test post after this line. Ctrl+C stops.", flush=True)
+        if pilot:
+            if client.auth_state != "authorizationStateReady":
+                raise PilotError("Telegram authorization changed; listener stopped.")
+            if outbox.baseline_time > max(pilot.started, int(time.time()) + 1):
+                raise PilotError("Check the system clock. It precedes the saved pilot baseline.")
+            start = datetime.fromtimestamp(pilot.started, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+            end = datetime.fromtimestamp(pilot.deadline, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+            print(f"Pilot ready for channel {chat_id}. UTC start {start}, deadline {end}.", flush=True)
+        else:
+            wait = outbox.baseline_time - time.time()
+            if wait > 1:
+                raise PilotError("Check the system clock. It precedes the saved pilot baseline.")
+            if wait > 0:
+                time.sleep(wait)
+            print(f"Listening to channel {chat_id}. Publish a new test post after this line. Ctrl+C stops.", flush=True)
         while client.auth_state == "authorizationStateReady":
             # Apply any queued access changes before flushing a previously observed post.
             event = client.receive(0.5)
@@ -244,20 +272,29 @@ def listen(client, profile, chat_id, buffered):
                 event = client.receive(0)
             if client.auth_state != "authorizationStateReady":
                 break
-            result = outbox.try_one(token, int(time.time()))
+            now = int(time.time())
+            if pilot:
+                pilot.check_time(allow_early=True)
+                if now < pilot.started:
+                    continue
+                result = outbox.try_one(token, now, pilot.send)
+            else:
+                result = outbox.try_one(token, now)
             if result:
                 print(f"Staging delivery: {result}.", flush=True)
+                if pilot and result in ("accepted", "duplicate"):
+                    return
         raise PilotError("Telegram authorization changed; listener stopped.")
     finally:
         client.on_message = None
         outbox.db.close()
 
 
-def startup_buffer(chat_id):
+def startup_buffer(chat_id, *, not_before=0):
     # Native updates can arrive while login and the chat-membership queries are being answered.
     # Keep only eligible fields for the requested chat until the verified account's outbox opens.
     buffered = {}
-    oldest = int(time.time()) - FRESH_FOR
+    oldest = max(not_before, int(time.time()) - FRESH_FOR)
 
     def observe(message):
         event = candidate(message, chat_id, baseline_id=0, baseline_time=oldest)
@@ -268,17 +305,24 @@ def startup_buffer(chat_id):
 
 
 @contextmanager
-def profile_lock(profile):
+def profile_lock(profile, *, check_launcher=None):
     import msvcrt
     with (profile / "instance.lock").open("a+b") as handle:
         if handle.tell() == 0:
             handle.write(b"0")
             handle.flush()
         handle.seek(0)
-        try:
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-        except OSError:
-            raise PilotError("Another local TDLib client is using this profile.") from None
+        # A just-stopped scheduled run may still be closing its TDLib connection.
+        deadline = time.monotonic() + 20
+        while True:
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                break
+            except OSError:
+                if not check_launcher or time.monotonic() >= deadline:
+                    raise PilotError("Another local TDLib client is using this profile.") from None
+                check_launcher()
+                time.sleep(0.1)
         try:
             yield
         finally:
@@ -293,8 +337,11 @@ def main():
     commands.add_parser("channels", help="sign in privately and list joined channel IDs")
     listen_command = commands.add_parser("listen", help="deliver new matching announcements to staging")
     listen_command.add_argument("--chat-id", required=True, type=int)
+    pilot_command = commands.add_parser("pilot", help="run the fixed 48-hour public-channel pilot")
+    pilot_command.add_argument("--started-at", required=True, help="UTC start configured in the isolated Worker")
+    pilot_command.add_argument("--parent-pid", type=int, help="stop when this Windows launcher exits")
     args = parser.parse_args()
-    if not sys.stdin.isatty() or not sys.stdout.isatty():
+    if args.command != "pilot" and (not sys.stdin.isatty() or not sys.stdout.isatty()):
         raise PilotError("Use an interactive private Windows terminal for account operations.")
     if args.command == "listen" and not -(2**53) < args.chat_id < 0:
         raise PilotError("A negative numeric TDLib channel ID is required.")
@@ -303,20 +350,29 @@ def main():
         import tdjson
     except ImportError:
         raise PilotError("Install the Windows dependencies from tdlib/requirements.txt.") from None
-    with profile_lock(profile):
+    with (watch_launcher(getattr(args, "parent_pid", None)) as check_launcher,
+          profile_lock(profile, check_launcher=check_launcher)):
         if args.command == "configure":
             app_parameters(profile, reconfigure=True)
             print("Application settings saved for this Windows user.")
             return
-        client = Client(tdjson)
+        pilot = IsolatedPilot(profile, args.started_at, check_launcher=check_launcher) if args.command == "pilot" else None
+        if pilot:
+            if not pilot.prepare():
+                print("The isolated pilot already acknowledged its post.", flush=True)
+                return
+            if not (profile / "app.dpapi").is_file() or not (profile / "database").is_dir():
+                raise PilotError("The pilot requires the previously signed-in Windows profile.")
+        client = Client(tdjson, pilot=pilot)
         try:
-            if args.command == "listen":
-                buffered, client.on_message = startup_buffer(args.chat_id)
-            client.authorize(profile)
+            if args.command in ("listen", "pilot"):
+                chat_id = CHANNEL if pilot else args.chat_id
+                buffered, client.on_message = startup_buffer(chat_id, not_before=pilot.started if pilot else 0)
+            client.authorize(profile, interactive=not pilot)
             if args.command == "channels":
                 show_channels(client)
             else:
-                listen(client, profile, args.chat_id, buffered)
+                listen(client, profile, chat_id, buffered, pilot=pilot)
         finally:
             client.close()
 
@@ -326,6 +382,11 @@ if __name__ == "__main__":
         main()
     except KeyboardInterrupt:
         print("Local listener stopped.")
+    except LauncherStopped:
+        # The task's output pipe belonged to the launcher that just exited.
+        pass
+    except PilotExpired as error:
+        print(error, flush=True)
     except PilotError as error:
         sys.exit(str(error))
     except (OSError, ValueError, sqlite3.Error):

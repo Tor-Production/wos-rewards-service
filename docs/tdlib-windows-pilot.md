@@ -1,5 +1,7 @@
 # Windows TDLib staging pilot
 
+The [isolated 48-hour pilot](tdlib-isolated-pilot.md) runs the public-channel test while ordinary staging continues to deliver Discord messages.
+
 The Windows client receives new posts on a spare Telegram account and submits matching gift codes to the staging Worker. The first test uses a private channel controlled by the tester and a synthetic code. [Implementation task #60](https://github.com/Tor-Production/wos-rewards-service/issues/60).
 
 ## Sign in on the PC
