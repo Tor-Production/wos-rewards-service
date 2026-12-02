@@ -55,7 +55,7 @@ export function loadTdlibSource(
   return { chatId, secret };
 }
 
-function isTdlibCodeEvent(value: unknown, now: Date): value is TdlibCodeEvent {
+export function isTdlibCodePayload(value: unknown, now: Date): value is TdlibCodeEvent {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const event = value as Record<string, unknown>;
   if (
@@ -69,7 +69,12 @@ function isTdlibCodeEvent(value: unknown, now: Date): value is TdlibCodeEvent {
     !event.published_at.endsWith("Z")
   )
     return false;
-  const age = now.getTime() - Date.parse(event.published_at);
+  return true;
+}
+
+function isFreshTdlibCode(value: unknown, now: Date): value is TdlibCodeEvent {
+  if (!isTdlibCodePayload(value, now)) return false;
+  const age = now.getTime() - Date.parse(value.published_at);
   return age >= -60_000 && age <= 48 * 60 * 60_000;
 }
 
@@ -81,7 +86,7 @@ export async function readTdlibCode(
   if (!source) return errorResponse("not_found");
   if (!(await verifyIngestionAuth(request, source.secret))) return errorResponse("unauthorized");
   const event = await readBoundedEvent(request, 1024, (value): value is TdlibCodeEvent =>
-    isTdlibCodeEvent(value, now),
+    isFreshTdlibCode(value, now),
   );
   if (!event) return errorResponse("invalid_request");
   if (event.chat_id !== source.chatId) return errorResponse("forbidden");
