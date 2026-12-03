@@ -15,6 +15,8 @@ The dedicated Worker `wos-rewards-tdlib-live-staging` uses its own Durable Objec
 
 Use the dedicated bearer's authenticated `GET /tdlib-status` to read the message ID, accepted time and mock completion. For a two-post test, compare each receipt with the corresponding Telegram announcement, then restart the host and confirm that the counters and original message IDs persist. The account owner's PC and phone can be offline after sign-in. The host needs its own working Telegram connection and HTTPS access to the staging receiver.
 
+After the first successful history scan, the Linux log reports the process's peak resident memory through startup and catch-up in MiB. The FadeHost plan limit applies to the whole app.
+
 On the Windows account that provisioned the receiver, `python scripts/tdlib_live_stage.py status` prints these receipts using its dedicated DPAPI-protected key. For a fresh environment, create the jobs and dead-letter queues named in `wrangler.tdlib-live.jsonc` before running `python scripts/tdlib_live_stage.py deploy`. This command verifies the dedicated Worker name is available before provisioning it.
 
 Run the Python test suite in a virtual environment after installing `tdlib/requirements-hosted.txt`. Run `npm run test:tdlib-live` to exercise the isolated receiver with workerd or `npm run check` for the full Worker checks.

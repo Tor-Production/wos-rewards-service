@@ -286,6 +286,10 @@ def listen(client, profile, buffered, floor, token):
                     next_scan = time.monotonic() + (0 if before else 3600)
                 if partial is None and not reported_ready:
                     print("Hosted listener ready; channel history reconciled.", flush=True)
+                    if sys.platform.startswith("linux"):
+                        import resource
+                        peak_kib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+                        print(f"Peak listener memory through startup and catch-up: {peak_kib / 1024:.1f} MiB.", flush=True)
                     reported_ready = True
             if not can_deliver or client.auth_state != "authorizationStateReady":
                 continue
