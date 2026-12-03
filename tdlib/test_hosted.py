@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -98,6 +99,47 @@ class HostedTests(unittest.TestCase):
                     hosted.listen(FakeTelegram([(0, [newest, oldest]), (51, [])]), profile, {}, NOW, "mock")
             self.assertEqual([call.args[0]["code"] for call in send.call_args_list], ["Earlier", "Latest"])
 
+    def test_initial_catchup_without_ready_connection_notification(self):
+        client = FakeTelegram([(0, [post(40, NOW, "First"), post(39, NOW-1, "Old")])])
+        client.online = False
+        client.connection_epoch = 0
+        with (tempfile.TemporaryDirectory() as tmp, patch("hosted.time.time", return_value=NOW),
+              patch("hosted.deliver", return_value="accepted") as send, patch("builtins.print")):
+            with self.assertRaisesRegex(PilotError, "authorization changed"):
+                hosted.listen(client, Path(tmp), {}, NOW, "mock")
+        self.assertEqual([call.args[0]["code"] for call in send.call_args_list], ["First"])
+
+    def test_partial_history_retries_at_boundary_and_delivers_older_post_first(self):
+        newest, oldest, before_start = post(53, NOW, "Newer"), post(51, NOW, "Earlier"), post(49, NOW-1, "Old")
+        client = FakeTelegram([(0, [newest]), (53, [newest]), (53, [newest, oldest, before_start]),
+                               (0, [newest])])
+        with (tempfile.TemporaryDirectory() as tmp, patch("hosted.time.time", return_value=NOW),
+              patch("hosted.time.monotonic", side_effect=lambda: client.turns * 61),
+              patch("hosted.deliver", return_value="accepted") as send, patch("builtins.print") as log):
+            with self.assertRaisesRegex(PilotError, "authorization changed"):
+                hosted.listen(client, Path(tmp), {}, NOW, "mock")
+            self.assertTrue(any("history reconciled" in str(call) for call in log.call_args_list))
+            self.assertEqual([call.args[0]["code"] for call in send.call_args_list], ["Earlier", "Newer"])
+
+    def test_stalled_history_releases_only_known_posts_and_preserves_cursor(self):
+        newest, oldest, before_start = post(53, NOW, "Newer"), post(51, NOW, "Earlier"), post(49, NOW-1, "Old")
+        # Initial inclusive page, then the same known boundary without progress on later attempts.
+        client = FakeTelegram([(0, [newest, oldest]), (51, [oldest]), (51, [oldest]), (51, []), (51, [oldest])])
+        with (tempfile.TemporaryDirectory() as tmp, patch("hosted.time.time", return_value=NOW),
+              patch("hosted.time.monotonic", side_effect=lambda: client.turns * 61),
+              patch("hosted.deliver", return_value="accepted") as send, patch("builtins.print")):
+            profile = Path(tmp)
+            with self.assertRaisesRegex(PilotError, "authorization changed"):
+                hosted.listen(client, profile, {}, NOW, "mock")
+            with contextlib.closing(sqlite3.connect(profile/"outbox.sqlite3")) as db:
+                self.assertEqual(db.execute("SELECT message FROM scan_cursor").fetchone(), (0,))
+            self.assertEqual([call.args[0]["code"] for call in send.call_args_list], ["Earlier", "Newer"])
+            missing = post(50, NOW, "Recovered")
+            client = FakeTelegram([(0, [newest, oldest, missing, before_start])])
+            with self.assertRaisesRegex(PilotError, "authorization changed"):
+                hosted.listen(client, profile, {}, NOW, "mock")
+            self.assertEqual([call.args[0]["code"] for call in send.call_args_list], ["Earlier", "Newer", "Recovered"])
+
     def test_explicit_replay_date_and_rate_limit(self):
         self.assertEqual(hosted.first_date(None, NOW), NOW)
         self.assertEqual(hosted.first_date("1970-01-01T00:00:02Z", NOW), NOW-hosted.FRESH_FOR+1)
@@ -153,6 +195,7 @@ class HostedTests(unittest.TestCase):
             hosted.authorize(Authentication(), profile, {})
             self.assertFalse((profile/"login.png").exists())
             self.assertNotIn("ThisIsAnExampleOnly", log.getvalue())
+            self.assertIn("Telegram authorization is ready.", log.getvalue())
 
     @unittest.skipUnless(os.name == "posix", "POSIX lock and private file permissions")
     def test_files_and_process_lock(self):

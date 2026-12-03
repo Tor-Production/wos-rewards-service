@@ -1,6 +1,6 @@
 # Continuous Telegram intake in staging
 
-The signed-in Linux process watches the public WOS Rewards channel (`-1002321668147`). It accepts the same announcement format as the [Windows pilot](tdlib-isolated-pilot.md). The host keeps the Telegram session, the last scanned message ID and the SQLite delivery outbox on persistent disk. After reconnecting it checks the joined channel's recent history and submits pending posts in message order. The freshness window is 48 hours.
+The signed-in Linux process watches the public WOS Rewards channel (`-1002321668147`). It accepts the same announcement format as the [Windows pilot](tdlib-isolated-pilot.md). The host keeps the Telegram session, the last fully scanned message ID and the SQLite delivery outbox on persistent disk. After reconnecting it checks the joined channel's recent history. If Telegram repeatedly returns the same incomplete history page, the listener delivers the posts it has verified in message order and keeps retrying the missing history. The freshness window is 48 hours.
 
 The dedicated Worker `wos-rewards-tdlib-live-staging` uses its own Durable Object, jobs queue and dead-letter queue. It records Telegram message IDs and codes and runs the mock provider on a synthetic player. The ordinary Discord staging service continues to serve its own traffic.
 
