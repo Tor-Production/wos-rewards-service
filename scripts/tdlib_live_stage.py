@@ -1,0 +1,107 @@
+"""Provision the continuous staging receiver once, or read its authenticated receipts."""
+
+import argparse
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from tempfile import NamedTemporaryFile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tdlib"))
+from delivery import PilotError
+from stage_key import SECRET_NAME, local_key
+from windows_profile import profile_directory
+
+WORKER = "wos-rewards-tdlib-live-staging"
+HOST = WORKER + ".chute-risk9361.workers.dev"
+KEY_FILE = "continuous-key.dpapi"
+
+
+def wrangler(*args):
+    env = {**os.environ, "WRANGLER_LOG_SANITIZE": "true", "WRANGLER_LOG": "log"}
+    env.pop("CLOUDFLARE_ENV", None)
+    return subprocess.run(
+        ["node", str(ROOT / "node_modules/wrangler/bin/wrangler.js"), *args,
+         "--config", str(ROOT / "wrangler.tdlib-live.jsonc"), "--name", WORKER],
+        cwd=ROOT, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+        text=True, encoding="utf-8", errors="replace",
+    )
+
+
+def deploy(profile):
+    previous = wrangler("versions", "list", "--json")
+    if previous.returncode == 0:
+        raise PilotError("The continuous staging Worker already exists. Use status to inspect it.")
+    if "[code: 10007]" not in previous.stdout + previous.stderr:
+        raise PilotError("Could not confirm that the continuous staging Worker is new.")
+    token = local_key(profile / KEY_FILE, create=True)
+    with NamedTemporaryFile(mode="w", encoding="ascii", suffix=".json", dir=profile) as secret:
+        json.dump({SECRET_NAME: token}, secret)
+        secret.flush()
+        result = wrangler("deploy", "--secrets-file", secret.name)
+    if result.returncode:
+        codes = re.findall(r"\[code:\s*(\d+)\]", result.stdout + result.stderr)
+        raise PilotError("Continuous staging deployment failed. Wrangler error codes: "
+                         + (", ".join(dict.fromkeys(codes)) or "unavailable"))
+    version = re.search(r"Current Version ID:\s*([a-f0-9-]{36})", result.stdout, re.I)
+    print("Continuous staging version:", version[1] if version else "see Wrangler deployments list")
+
+
+def status(profile):
+    token = local_key(profile / KEY_FILE, create=False)
+    conn = http.client.HTTPSConnection(HOST, timeout=12)
+    try:
+        conn.request("GET", "/tdlib-status", headers={"Authorization": "Bearer " + token})
+        response = conn.getresponse()
+        if response.status != 200:
+            raise PilotError(f"Continuous staging status returned HTTP {response.status}.")
+        if response.getheader("Content-Type", "").split(";")[0] != "application/json":
+            raise PilotError("Unexpected staging response content type.")
+        body = response.read(16385)
+        if len(body) > 16384:
+            raise PilotError("Unexpected staging response size.")
+        data = json.loads(body)
+    finally:
+        conn.close()
+
+    counts = {name: data[name] for name in ("accepted_events", "unique_codes", "mock_successes")}
+    if any(type(value) is not int or value < 0 for value in counts.values()):
+        raise PilotError("Invalid staging totals.")
+    if not isinstance(data["recent"], list) or len(data["recent"]) > 20:
+        raise PilotError("Invalid staging receipt list.")
+    recent = []
+    for row in data["recent"]:
+        fields = ("message_id", "original_message_id", "code", "published_at", "accepted_at", "completed_at")
+        receipt = {key: row[key] for key in fields}
+        if (any(not re.fullmatch(r"[1-9][0-9]{0,15}", str(receipt[k]))
+                for k in ("message_id", "original_message_id"))
+                or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", receipt["code"])
+                or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z", receipt["published_at"])
+                or type(receipt["accepted_at"]) is not int
+                or (receipt["completed_at"] is not None and type(receipt["completed_at"]) is not int)):
+            raise PilotError("Invalid staging receipt.")
+        recent.append(receipt)
+    pending = data["oldest_pending"]
+    if not isinstance(pending, list) or len(pending) > 20:
+        raise PilotError("Invalid pending receipt list.")
+    oldest = []
+    for item in pending:
+        if (not re.fullmatch(r"[1-9][0-9]{0,15}", item["original_message_id"])
+                or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", item["code"])):
+            raise PilotError("Invalid pending staging receipt.")
+        oldest.append({"original_message_id": item["original_message_id"], "code": item["code"]})
+    print(json.dumps({**counts, "recent": recent, "oldest_pending": oldest}))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("deploy", "status"))
+    args = parser.parse_args()
+    try:
+        (deploy if args.action == "deploy" else status)(profile_directory())
+    except (PilotError, KeyError, TypeError, ValueError, OSError, http.client.HTTPException) as error:
+        sys.exit(str(error) if isinstance(error, PilotError) else "Continuous staging operation failed.")
