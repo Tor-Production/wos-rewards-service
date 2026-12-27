@@ -60,10 +60,13 @@ synthetic inputs. It never loads the live driver or reads a private authorizatio
 historical [Postman confirmation and follow-up](../../docs/whiteout-provider-decision.md#17-task-15-consolidated-observed-contract-and-evidence-matrix--2026-09-18)
 supply the two positive response examples. The HTTP status for the Postman body is simulated.
 
-The test first records a mock Telegram distribution for two synthetic players. Each D1 scenario then
-seeds one player and the same case-sensitive code in a separate local D1 database. It checks the
-outbox attempt, the exact pair, one provider invocation per generation, and the final operation
-item. A fresh provider receives the duplicate delivery so its in-memory state cannot hide a replay.
+Each scenario starts with two fresh local D1 databases. The first records a mock Telegram
+distribution for two synthetic players. The second runs a single-player distribution. The
+consumer rejects altered payloads and stale queue attempts. A valid job for another player,
+a change in code casing, or a state change after fanout reaches the probe's scope check and
+stops before the attempt marker or transport. The consumer conservatively holds the exception
+for verification. A fresh provider receives duplicate deliveries so its in-memory state cannot
+hide a replay. The tests check calls directly as well as the stored results.
 
 | Simulated response                                           | Expected local result                               |
 | ------------------------------------------------------------ | --------------------------------------------------- |
