@@ -82,14 +82,20 @@ class LiveStageCommandTests(unittest.TestCase):
         forwarded = dict(completed, bridge_pending=0, bridge_accepted=1, bridge_duplicate=0, bridge_rejected=0,
                          recent=[dict(receipt, bridge_status="accepted")])
         isolated = dict(forwarded, bridge_accepted=0, recent=[dict(receipt, bridge_status=None)])
-        for data in (empty, pending, completed, forwarded, isolated):
+        handoff = dict(original_message_id="1", code="Earlier", activation="2026-12-02T04:00:00Z")
+        backlog = dict(forwarded, accepted_events=2, unique_codes=2, mock_successes=2,
+                       bridge_pending=1, oldest_bridge_pending=[handoff])
+        for data in (empty, pending, completed, forwarded, isolated, backlog):
             with patch.object(stage, "local_key", return_value="fixture") as key:
                 with patch.object(stage.http.client, "HTTPSConnection") as connection:
                     conn = connection.return_value
                     response = conn.getresponse.return_value
                     response.status = 200
                     response.getheader.return_value = "application/json; charset=utf-8"
-                    response.read.return_value = json.dumps({**data, "untrusted": "omit"}).encode("ascii")
+                    payload = {**data, "untrusted": "omit"}
+                    if "oldest_bridge_pending" in payload:
+                        payload["oldest_bridge_pending"] = [dict(handoff, untrusted="omit")]
+                    response.read.return_value = json.dumps(payload).encode("ascii")
                     with contextlib.redirect_stdout(io.StringIO()) as output:
                         stage.status(Path("."))
                 key.assert_called_once_with(Path("continuous-key.dpapi"), create=False)
@@ -100,7 +106,13 @@ class LiveStageCommandTests(unittest.TestCase):
         valid = dict(accepted_events=0, unique_codes=0, mock_successes=0, recent=[], oldest_pending=[])
         receipt = dict(message_id="3", original_message_id="3", code="Example",
                        published_at="2026-12-02T05:00:00Z", accepted_at=1, completed_at=2)
-        for invalid in (dict(bridge_pending=1), dict(recent=[dict(receipt, bridge_status="invalid")])):
+        handoff = dict(original_message_id="1", code="Earlier", activation="2026-12-02T04:00:00Z")
+        invalid_lists = [None, [handoff] * 21, [None], [{}], [dict(handoff, original_message_id="01")],
+                         [dict(handoff, original_message_id="9007199254740992")], [dict(handoff, code="a b")],
+                         [dict(handoff, activation=None)], [dict(handoff, activation="2026-12-02T04:00:00+00:00")],
+                         [dict(handoff, activation="2026-02-29T04:00:00Z")]]
+        for invalid in (dict(bridge_pending=1), dict(recent=[dict(receipt, bridge_status="invalid")]),
+                        *(dict(oldest_bridge_pending=items) for items in invalid_lists)):
             with (patch.object(stage, "local_key", return_value="fixture"),
                   patch.object(stage.http.client, "HTTPSConnection") as connection,
                   contextlib.redirect_stdout(io.StringIO()) as output):

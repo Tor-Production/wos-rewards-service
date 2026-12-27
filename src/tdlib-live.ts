@@ -1,12 +1,12 @@
 import { DurableObject } from "cloudflare:workers";
 import {
-  isActiveBridge,
-  isBridgeCandidate,
+  isBridgePost,
   telegramChannel as sourceChannel,
   type BridgeResult,
   type TelegramReceiver,
 } from "./discovery/telegram-bridge";
 import {
+  isFreshTdlibCode,
   isTdlibCodePayload,
   loadTdlibSource,
   readTdlibCode,
@@ -106,8 +106,12 @@ export class TdlibLiveInbox extends DurableObject<LiveBindings> {
       }
       const existing = this.code(event.code);
       const activation = this.env.TDLIB_BRIDGE_AFTER;
+      const now = new Date();
       const after =
-        !existing && activation && isBridgeCandidate(event, activation, new Date())
+        !existing &&
+        activation &&
+        isBridgePost(event, activation, now) &&
+        isFreshTdlibCode(event, now)
           ? activation
           : undefined;
       if (!existing) {
@@ -198,7 +202,14 @@ export class TdlibLiveInbox extends DurableObject<LiveBindings> {
         "SELECT code,original_message_id FROM codes WHERE completed_at IS NULL ORDER BY rowid LIMIT 20",
       )
       .toArray();
-    return { ...totals, ...bridge, recent, oldest_pending };
+    // The local mock can be complete while a handoff is still retrying or parked in the DLQ.
+    const oldest_bridge_pending = sql
+      .exec<{ code: string; original_message_id: string; activation: string }>(
+        `SELECT b.code,c.original_message_id,b.activation FROM bridge b
+         JOIN codes c ON c.code=b.code WHERE b.status='pending' ORDER BY b.rowid LIMIT 20`,
+      )
+      .toArray();
+    return { ...totals, ...bridge, recent, oldest_pending, oldest_bridge_pending };
   }
 }
 
@@ -211,10 +222,8 @@ function readJob(body: unknown, now: Date): { event: TdlibCodeEvent; after?: str
     "event" in body &&
     "after" in body &&
     Object.keys(body).length === 2 &&
-    isActiveBridge(body.after, now) &&
-    isTdlibCodePayload(body.event, now) &&
-    body.event.chat_id === sourceChannel &&
-    Date.parse(body.event.published_at) > Date.parse(body.after)
+    typeof body.after === "string" &&
+    isBridgePost(body.event, body.after, now)
   )
     return { event: body.event, after: body.after };
   throw new Error("invalid_live_job");
@@ -231,8 +240,8 @@ async function forward(
     loadTdlibSource({ ...env }, [])?.chatId !== sourceChannel
   )
     return "unavailable";
-  if (!isBridgeCandidate(event, after, new Date())) return "rejected";
   try {
+    // Only the receiver can distinguish an expired post from a lost reply after commit.
     return await env.PRIMARY_STAGING.acceptTelegram(event, after);
   } catch {
     // A lost reply may follow a committed D1 batch. Retry the exact same event.

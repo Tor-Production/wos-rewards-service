@@ -16,12 +16,13 @@ const event = {
 
 it("keeps later mixed-source registration results labelled as simulations", async () => {
   const db = env.THROUGHPUT_DB;
-  await seedCodes(db, ["Manual"]);
+  const manual = "M".repeat(31) + "_";
+  await seedCodes(db, [manual]);
   await db
     .prepare(
       "INSERT INTO gift_codes(code,status,discovered_at,source) VALUES (?1,'active',?2,'tdlib-staging')",
     )
-    .bind("FromTelegram", stamp)
+    .bind("From_Telegram", stamp)
     .run();
   const registration = makeEvent({ content: "123 7 New Player" });
   const config = testConfig();
@@ -36,15 +37,15 @@ it("keeps later mixed-source registration results labelled as simulations", asyn
   });
   expect(result.kind).toBe("accepted_valid");
   // Changing availability after the snapshot must not change the summary.
-  await db.prepare("UPDATE gift_codes SET status='expired' WHERE code='FromTelegram'").run();
+  await db.prepare("UPDATE gift_codes SET status='expired' WHERE code='From_Telegram'").run();
   await db.prepare("UPDATE operation_items SET status='success'").run();
   for (let step = 0; step < 6; step++) await summaryPage(db, stamp);
   const content = await db
     .prepare("SELECT content FROM discord_output_deliveries")
     .first<string>("content");
   expect(content).toContain("STAGING MOCK\nNew Player\n2 simulated successes");
-  expect(content).toContain("FromTelegram — mock success");
-  expect(content).toContain("Manual — mock success");
+  expect(content).toContain("From\\_Telegram — mock success");
+  expect(content).toContain(`${"M".repeat(31)}\\_ — mock success`);
   expect(content).not.toMatch(/applied/i);
 });
 

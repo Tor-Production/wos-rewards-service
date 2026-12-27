@@ -1,5 +1,5 @@
 import { isValidCreatedAt } from "../ingest/timestamp";
-import { isFreshTdlibCode, type TdlibCodeEvent } from "./tdlib";
+import { isTdlibCodePayload, type TdlibCodeEvent } from "./tdlib";
 
 export const telegramChannel = "-1002321668147";
 
@@ -20,14 +20,11 @@ export function isActiveBridge(after: unknown, now: Date): after is string {
   );
 }
 
-export function isBridgeCandidate(
-  event: unknown,
-  after: unknown,
-  now: Date,
-): event is TdlibCodeEvent {
+/** Jobs keep their original identity even after the 48-hour admission window closes. */
+export function isBridgePost(event: unknown, after: unknown, now: Date): event is TdlibCodeEvent {
   return (
     isActiveBridge(after, now) &&
-    isFreshTdlibCode(event, now) &&
+    isTdlibCodePayload(event, now) &&
     event.chat_id === telegramChannel &&
     Date.parse(event.published_at) > Date.parse(after)
   );

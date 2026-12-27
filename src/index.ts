@@ -1,10 +1,10 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { DISCOVERY_MAX_BODY_BYTES, isFollowCodeEvent } from "../shared/discord-follow";
 import { discordFollowSource } from "./discovery/discord-follow";
-import { handleTdlibCode } from "./discovery/tdlib";
+import { handleTdlibCode, isFreshTdlibCode } from "./discovery/tdlib";
 import { readBoundedEvent } from "./manual-code/transport";
 import {
-  isBridgeCandidate,
+  isBridgePost,
   type BridgeResult,
   type TelegramReceiver,
 } from "./discovery/telegram-bridge";
@@ -20,6 +20,7 @@ import { readRegistrationEvent } from "./ingest/transport";
 import { INLINE_DISPATCH_LIMIT } from "./limits";
 import { readManualCodeCommand } from "./manual-code/transport";
 import {
+  hasTdlibReceipt,
   openDiscoveredDistribution,
   openDistribution,
   openTdlibDistribution,
@@ -37,7 +38,11 @@ export class TelegramStaging extends WorkerEntrypoint<Env> implements TelegramRe
     try {
       const config = loadTelegramBridgeConfig(this.env, after, now);
       if (!config) return "unavailable";
-      if (!isBridgeCandidate(event, after, now)) return "rejected";
+      if (!isBridgePost(event, after, now)) return "rejected";
+      if (!isFreshTdlibCode(event, now)) {
+        if (Date.parse(event.published_at) > now.getTime()) return "rejected";
+        return (await hasTdlibReceipt(this.env.STAGING_DB, event)) ? "duplicate" : "rejected";
+      }
       const result = await openTdlibDistribution(this.env.STAGING_DB, config, event, now, "bridge");
       return result.kind === "accepted" ? "accepted" : "duplicate";
     } catch {

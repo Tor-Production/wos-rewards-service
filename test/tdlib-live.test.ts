@@ -143,7 +143,49 @@ describe("private Telegram staging bridge", () => {
     });
   });
 
-  it("rejects malformed envelopes and never forwards expired or terminally rejected jobs again", async () => {
+  it("keeps a pending handoff visible beyond 20 recent posts after the local mock succeeds", async () => {
+    const event = sample("740", "AwaitingReply");
+    const acceptTelegram = vi
+      .fn<TelegramReceiver["acceptTelegram"]>()
+      .mockResolvedValueOnce("unavailable")
+      .mockResolvedValueOnce("duplicate");
+    const bindings = { ...active(), PRIMARY_STAGING: { acceptTelegram } };
+    const job = { event, after };
+    await deliver(job, bindings);
+    for (let i = 1; i <= 20; i++) {
+      await inbox().accept({ ...event, message_id: String(740 + i) });
+    }
+    await evictDurableObject(inbox());
+    const status = await inbox().status();
+    expect(status.recent.map((row) => row.message_id)).not.toContain("740");
+    expect(status).toMatchObject({
+      oldest_pending: [],
+      mock_successes: 1,
+      bridge_pending: 1,
+      oldest_bridge_pending: [{ original_message_id: "740", code: event.code, activation: after }],
+    });
+    await deliver(job, bindings);
+    expect(await inbox().status()).toMatchObject({ bridge_pending: 0, oldest_bridge_pending: [] });
+  });
+
+  it("reconciles an expired retry with staging before finalizing the handoff", async () => {
+    const cutoff = "2020-01-01T00:00:00Z";
+    const event = { ...sample("750", "LostReply"), published_at: "2020-01-02T00:00:00Z" };
+    const acceptTelegram = vi
+      .fn<TelegramReceiver["acceptTelegram"]>()
+      .mockResolvedValue("duplicate");
+    const bindings = {
+      ...active(),
+      TDLIB_BRIDGE_AFTER: cutoff,
+      PRIMARY_STAGING: { acceptTelegram },
+    };
+    await deliver({ event, after: cutoff }, bindings);
+    await deliver({ event, after: cutoff }, bindings);
+    expect(acceptTelegram).toHaveBeenCalledExactlyOnceWith(event, cutoff);
+    expect(await inbox().status()).toMatchObject({ bridge_duplicate: 1, bridge_rejected: 0 });
+  });
+
+  it("rejects malformed envelopes and never resubmits terminally rejected jobs", async () => {
     const event = sample("730", "Declined");
     const acceptTelegram = vi
       .fn<TelegramReceiver["acceptTelegram"]>()
@@ -161,7 +203,8 @@ describe("private Telegram staging bridge", () => {
     const old = "2020-01-01T00:00:00Z";
     const expired = { ...sample("731", "Expired"), published_at: "2020-01-02T00:00:00Z" };
     await deliver({ event: expired, after: old }, { ...bindings, TDLIB_BRIDGE_AFTER: old });
-    expect(acceptTelegram).toHaveBeenCalledTimes(1);
+    await deliver({ event: expired, after: old }, { ...bindings, TDLIB_BRIDGE_AFTER: old });
+    expect(acceptTelegram).toHaveBeenCalledTimes(2);
     expect(await inbox().status()).toMatchObject({
       mock_successes: 2,
       bridge_rejected: 2,

@@ -1,8 +1,10 @@
 import { createExecutionContext } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { isBridgeCandidate, telegramChannel } from "../src/discovery/telegram-bridge";
+import { loadConfig } from "../src/config";
+import { telegramChannel } from "../src/discovery/telegram-bridge";
 import worker, { TelegramStaging } from "../src/index";
+import { openTdlibDistribution } from "../src/operations/distribution";
 import { seedCodes, uniqueId } from "./support/fixtures";
 
 function utc(offset: number) {
@@ -114,9 +116,41 @@ describe("private Telegram staging RPC", () => {
       ),
     ).toBe("rejected");
     expect(await receipt(data.code)).toBeNull();
-    expect(isBridgeCandidate({ ...data, published_at: utc(-3599_000) }, after, new Date())).toBe(
-      true,
+    expect(await rpc.acceptTelegram({ ...data, published_at: utc(-3599_000) }, after)).toBe(
+      "accepted",
     );
+  });
+
+  it("reconciles only the exact D1 receipt after a lost reply crosses the 48-hour limit", async () => {
+    const activation = utc(-72 * 3600_000);
+    const rpc = receiver({ TDLIB_BRIDGE_AFTER: activation });
+    const data = { ...post(), published_at: utc(-48 * 3600_000 - 30_000) };
+    // Main staging committed with 30 seconds to spare, then the reply was lost.
+    const original = await openTdlibDistribution(
+      env.STAGING_DB,
+      loadConfig(active),
+      data,
+      new Date(Date.now() - 60_000),
+      "bridge",
+    );
+    expect(original.kind).toBe("accepted");
+    expect(await rpc.acceptTelegram(data, activation)).toBe("duplicate");
+    for (const changed of [
+      { ...data, code: post().code },
+      { ...data, message_id: post().message_id },
+      { ...data, published_at: utc(-49 * 3600_000) },
+    ]) {
+      expect(await rpc.acceptTelegram(changed, activation)).toBe("rejected");
+    }
+    expect(
+      await env.STAGING_DB.prepare("SELECT COUNT(*) AS n FROM tdlib_code_events WHERE code=?1")
+        .bind(data.code)
+        .first("n"),
+    ).toBe(1);
+    expect(await receipt(data.code)).toEqual({
+      status: "accepted",
+      operation_id: original.kind === "accepted" ? original.operationId : null,
+    });
   });
 
   it("keeps one operation for concurrent retries, edits and a second post with the same code", async () => {
