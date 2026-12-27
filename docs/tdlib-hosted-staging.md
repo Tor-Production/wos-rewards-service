@@ -1,6 +1,8 @@
 # Continuous Telegram intake in staging
 
-The signed-in Linux process watches the public WOS Rewards channel (`-1002321668147`). It accepts the same announcement format as the [Windows pilot](tdlib-isolated-pilot.md). The host keeps the Telegram session, the last fully scanned message ID and the SQLite delivery outbox on persistent disk. After reconnecting it checks the joined channel's recent history. If Telegram repeatedly returns the same incomplete history page, the listener delivers the posts it has verified in message order and keeps retrying the missing history. The freshness window is 48 hours.
+The signed-in Linux process watches the public WOS Rewards channel (`-1002321668147`). It accepts the same announcement format as the [Windows pilot](tdlib-isolated-pilot.md). The host keeps the Telegram session, the last fully scanned message ID and the SQLite delivery outbox on persistent disk. The freshness window is 48 hours.
+
+The listener checks recent history at startup, on reconnect and hourly. An empty or repeated continuation page leaves the saved position intact. The listener retries that boundary after a minute. If the boundary stays stuck, it delivers verified posts in message order and continues checking both older and newer history. Before delivery it processes queued Telegram updates so a closed session, lost membership or newly protected channel stops forwarding.
 
 The dedicated Worker `wos-rewards-tdlib-live-staging` uses its own Durable Object, jobs queue and dead-letter queue. It records Telegram message IDs and codes and runs the mock provider on a synthetic player. The ordinary Discord staging service continues to serve its own traffic.
 
@@ -17,7 +19,7 @@ Use the dedicated bearer's authenticated `GET /tdlib-status` to read the message
 
 After the first successful history scan, the Linux log reports the process's peak resident memory through startup and catch-up in MiB. The FadeHost plan limit applies to the whole app.
 
-On the Windows account that provisioned the receiver, `python scripts/tdlib_live_stage.py status` prints these receipts using its dedicated DPAPI-protected key. For a fresh environment, create the jobs and dead-letter queues named in `wrangler.tdlib-live.jsonc` before running `python scripts/tdlib_live_stage.py deploy`. This command verifies the dedicated Worker name is available before provisioning it.
+On the Windows account that provisioned the receiver, `python scripts/tdlib_live_stage.py status` prints these receipts using its dedicated DPAPI-protected key. For a fresh environment, create the jobs and dead-letter queues named in `wrangler.tdlib-live.jsonc` before running `python scripts/tdlib_live_stage.py deploy`. The command verifies the project's Cloudflare account and checks that the Worker name is available before accessing the local key. An explicit Wrangler account selection must match the staging account.
 
 Run the Python test suite in a virtual environment after installing `tdlib/requirements-hosted.txt`. Run `npm run test:tdlib-live` to exercise the isolated receiver with workerd or `npm run check` for the full Worker checks.
 

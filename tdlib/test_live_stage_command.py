@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -14,7 +15,22 @@ import tdlib_live_stage as stage
 
 
 class LiveStageCommandTests(unittest.TestCase):
-    def test_redeploy_and_lookup_failure_never_provision_credentials(self):
+    def test_wrong_cloudflare_account_stops_before_worker_lookup_or_key_access(self):
+        expected, other = "a"*32, "b"*32
+        for available in ([other], [other, expected]):
+            data = {"loggedIn": True, "accounts": [{"id": account} for account in available]}
+            whoami = CompletedProcess([], 0, json.dumps(data), "")
+            with (self.subTest(available=available), patch.dict(os.environ, CLOUDFLARE_ACCOUNT_ID=other),
+                  patch.object(stage, "ACCOUNT_FINGERPRINT", hashlib.sha256(expected.encode()).hexdigest()),
+                  patch.object(stage.subprocess, "run", return_value=whoami) as cli,
+                  patch.object(stage, "local_key") as key, self.assertRaisesRegex(stage.PilotError, "account")):
+                stage.deploy(Path("."))
+            self.assertEqual(cli.call_count, 1)
+            self.assertIn("whoami", cli.call_args.args[0])
+            key.assert_not_called()
+
+    @patch.object(stage, "staging_account", return_value="a"*32)
+    def test_redeploy_and_lookup_failure_never_provision_credentials(self, _account):
         for result in (CompletedProcess([], 0, "[]", ""), CompletedProcess([], 1, "", "timeout")):
             with patch.object(stage, "wrangler", return_value=result) as cli:
                 with patch.object(stage, "local_key") as key, self.assertRaises(stage.PilotError):
@@ -25,19 +41,29 @@ class LiveStageCommandTests(unittest.TestCase):
     def test_new_deployment_transfers_only_the_continuous_secret_in_a_temporary_file(self):
         fixture = "synthetic-stage-key"
         secret_files = []
-        def cli(*args):
-            if args == ("versions", "list", "--json"):
+        account = "a"*32
+
+        def cli(command, **options):
+            if command[2] == "whoami":
+                data = {"loggedIn": True, "accounts": [{"id": "b"*32}, {"id": account}]}
+                return CompletedProcess([], 0, json.dumps(data), "")
+            self.assertEqual(options["env"]["CLOUDFLARE_ACCOUNT_ID"], account)
+            self.assertIn(stage.WORKER, command)
+            if command[2:5] == ["versions", "list", "--json"]:
                 return CompletedProcess([], 1, "", "Worker does not exist [code: 10007]")
-            self.assertEqual(args[:2], ("deploy", "--secrets-file"))
-            self.assertNotIn(fixture, args)
-            path = Path(args[2])
+            self.assertEqual(command[2:4], ["deploy", "--secrets-file"])
+            self.assertNotIn(fixture, command)
+            path = Path(command[4])
             secret_files.append(path)
             fd = os.open(path, os.O_RDONLY | getattr(os, "O_TEMPORARY", 0))
             with os.fdopen(fd, encoding="ascii") as src:
                 self.assertEqual(json.load(src), {"TDLIB_INGEST_SECRET": fixture})
             return CompletedProcess([], 0, "", "")
         with tempfile.TemporaryDirectory() as temp, contextlib.redirect_stdout(io.StringIO()) as out:
-            with patch.object(stage, "wrangler", side_effect=cli), patch.object(stage, "local_key", return_value=fixture) as key:
+            with (patch.dict(os.environ, CLOUDFLARE_ACCOUNT_ID="", CF_ACCOUNT_ID=""),
+                  patch.object(stage.subprocess, "run", side_effect=cli),
+                  patch.object(stage, "ACCOUNT_FINGERPRINT", hashlib.sha256(account.encode()).hexdigest()),
+                  patch.object(stage, "local_key", return_value=fixture) as key):
                 stage.deploy(Path(temp))
             key.assert_called_once_with(Path(temp) / "continuous-key.dpapi", create=True)
             self.assertEqual(len(secret_files), 1)
@@ -51,7 +77,8 @@ class LiveStageCommandTests(unittest.TestCase):
         pending = dict(accepted_events=1, unique_codes=1, mock_successes=0,
                        recent=[dict(receipt, completed_at=None)],
                        oldest_pending=[{"original_message_id": "3", "code": "Example"}])
-        completed = dict(accepted_events=1, unique_codes=1, mock_successes=1, recent=[receipt], oldest_pending=[])
+        completed = dict(accepted_events=1, unique_codes=1, mock_successes=1,
+                         recent=[dict(receipt, published_at="2026-12-02T05:00:00.123456789Z")], oldest_pending=[])
         for data in (empty, pending, completed):
             with patch.object(stage, "local_key", return_value="fixture") as key:
                 with patch.object(stage.http.client, "HTTPSConnection") as connection:

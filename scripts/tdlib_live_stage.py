@@ -1,6 +1,7 @@
 """Provision the continuous staging receiver once, or read its authenticated receipts."""
 
 import argparse
+import hashlib
 import http.client
 import json
 import os
@@ -19,21 +20,42 @@ from windows_profile import profile_directory
 WORKER = "wos-rewards-tdlib-live-staging"
 HOST = WORKER + ".chute-risk9361.workers.dev"
 KEY_FILE = "continuous-key.dpapi"
+# SHA-256 of the account ID verified against the existing staging Worker.
+ACCOUNT_FINGERPRINT = "3806055bd166b697e612ebfee24a87b734503d1e828daab9b148331d46c00186"
 
 
-def wrangler(*args):
-    env = {**os.environ, "WRANGLER_LOG_SANITIZE": "true", "WRANGLER_LOG": "log"}
+def wrangler(*args, account_id=None):
+    env = {**os.environ, "WRANGLER_LOG_SANITIZE": "true", "WRANGLER_LOG": "log",
+           "CLOUDFLARE_API_BASE_URL": "https://api.cloudflare.com/client/v4"}
     env.pop("CLOUDFLARE_ENV", None)
+    command = ["node", str(ROOT / "node_modules/wrangler/bin/wrangler.js"), *args,
+               "--config", str(ROOT / "wrangler.tdlib-live.jsonc")]
+    if account_id:
+        env["CLOUDFLARE_ACCOUNT_ID"] = account_id
+        command.extend(["--name", WORKER])
     return subprocess.run(
-        ["node", str(ROOT / "node_modules/wrangler/bin/wrangler.js"), *args,
-         "--config", str(ROOT / "wrangler.tdlib-live.jsonc"), "--name", WORKER],
-        cwd=ROOT, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+        command, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, capture_output=True,
         text=True, encoding="utf-8", errors="replace",
     )
 
 
+def staging_account():
+    identity = wrangler("whoami", "--json")
+    if identity.returncode == 0:
+        data = json.loads(identity.stdout)
+        selected = os.environ.get("CLOUDFLARE_ACCOUNT_ID") or os.environ.get("CF_ACCOUNT_ID")
+        for account in data["accounts"]:
+            account_id = account["id"]
+            if (data["loggedIn"] is True and (not selected or selected == account_id)
+                    and re.fullmatch(r"[a-f0-9]{32}", account_id)
+                    and hashlib.sha256(account_id.encode("ascii")).hexdigest() == ACCOUNT_FINGERPRINT):
+                return account_id
+    raise PilotError("Could not verify the continuous staging Cloudflare account.")
+
+
 def deploy(profile):
-    previous = wrangler("versions", "list", "--json")
+    account_id = staging_account()
+    previous = wrangler("versions", "list", "--json", account_id=account_id)
     if previous.returncode == 0:
         raise PilotError("The continuous staging Worker already exists. Use status to inspect it.")
     if "[code: 10007]" not in previous.stdout + previous.stderr:
@@ -42,7 +64,7 @@ def deploy(profile):
     with NamedTemporaryFile(mode="w", encoding="ascii", suffix=".json", dir=profile) as secret:
         json.dump({SECRET_NAME: token}, secret)
         secret.flush()
-        result = wrangler("deploy", "--secrets-file", secret.name)
+        result = wrangler("deploy", "--secrets-file", secret.name, account_id=account_id)
     if result.returncode:
         codes = re.findall(r"\[code:\s*(\d+)\]", result.stdout + result.stderr)
         raise PilotError("Continuous staging deployment failed. Wrangler error codes: "
@@ -80,7 +102,7 @@ def status(profile):
         if (any(not re.fullmatch(r"[1-9][0-9]{0,15}", str(receipt[k]))
                 for k in ("message_id", "original_message_id"))
                 or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", receipt["code"])
-                or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z", receipt["published_at"])
+                or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z", receipt["published_at"])
                 or type(receipt["accepted_at"]) is not int
                 or (receipt["completed_at"] is not None and type(receipt["completed_at"]) is not int)):
             raise PilotError("Invalid staging receipt.")

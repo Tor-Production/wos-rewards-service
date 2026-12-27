@@ -202,8 +202,10 @@ def reconcile(client, box, now, partial=None):
         messages = client.call("getChatHistory", chat_id=CHANNEL, from_message_id=anchor, offset=0,
                                limit=50, only_local=False)["messages"]
         if not messages:
-            if partial and anchor == partial.anchor:
-                return partial  # Still no evidence about history older than this boundary.
+            # A continuation is inclusive. Even the requested message is missing here,
+            # so this response cannot prove that we reached the previous scan.
+            if anchor:
+                return PartialHistory(anchor, newest)
             break
         reached_floor = False
         last_id = anchor
@@ -234,6 +236,11 @@ def deliver(payload, token):
     return post_candidate(payload, token, connection_factory=lambda: http.client.HTTPSConnection(HOST, timeout=8))
 
 
+def drain_updates(client, timeout):
+    while client.auth_state == "authorizationStateReady" and client.receive(timeout):
+        timeout = 0
+
+
 def listen(client, profile, buffered, floor, token):
     user = source(client)
     box = Outbox(profile / "outbox.sqlite3", user, CHANNEL, 0, floor)
@@ -251,25 +258,31 @@ def listen(client, profile, buffered, floor, token):
         client.call("openChat", chat_id=CHANNEL)
         print("The configured Telegram channel is open.", flush=True)
         checked_epoch = None
-        next_scan = 0
+        retry_boundary_at = 0
+        next_head_scan = 0
         partial = None
         can_deliver = False
         reported_ready = False
         while client.auth_state == "authorizationStateReady":
-            event = client.receive(0.5)
-            while event and client.auth_state == "authorizationStateReady":
-                event = client.receive(0)
+            drain_updates(client, 0.5)
             if client.auth_state != "authorizationStateReady":
                 break
             # Connection-state events are presentation hints. Actual calls below verify access.
-            # A reconnect starts at the newest post again to cover updates missed while offline.
-            reconnected = checked_epoch != client.connection_epoch
-            if time.monotonic() >= next_scan or reconnected:
+            # Retrying a stuck or deleted boundary must not postpone checks for newer posts.
+            now = time.monotonic()
+            from_head = checked_epoch != client.connection_epoch or now >= next_head_scan
+            if from_head or (partial and now >= retry_boundary_at):
+                checked_epoch = client.connection_epoch
                 if source(client) != user:
                     raise PilotError("Telegram account changed; listener stopped.")
-                checked_epoch = client.connection_epoch
                 before = partial
-                partial = reconcile(client, box, int(time.time()), None if reconnected else before)
+                if from_head:
+                    next_head_scan = now + 3600
+                partial = reconcile(client, box, int(time.time()), None if from_head else before)
+                # The final RPC returns before updates queued immediately behind its reply.
+                drain_updates(client, 0)
+                if client.auth_state != "authorizationStateReady" or checked_epoch != client.connection_epoch:
+                    continue
                 if partial:
                     if before is None:
                         print("Telegram history returned an incomplete page; retrying that boundary.", flush=True)
@@ -279,11 +292,12 @@ def listen(client, profile, buffered, floor, token):
                     can_deliver = previously_allowed or (before is not None and partial.anchor == before.anchor)
                     if can_deliver and not previously_allowed:
                         print("History is still incomplete; delivering verified queued posts.", flush=True)
-                    next_scan = time.monotonic() + 60
+                    retry_boundary_at = time.monotonic() + 60
                 else:
                     can_deliver = True
                     # A partial scan began at an old head. Look for newer missed messages next.
-                    next_scan = time.monotonic() + (0 if before else 3600)
+                    if not from_head:
+                        next_head_scan = 0
                 if partial is None and not reported_ready:
                     print("Hosted listener ready; channel history reconciled.", flush=True)
                     if sys.platform.startswith("linux"):

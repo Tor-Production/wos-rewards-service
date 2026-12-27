@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from delivery import Outbox, post_candidate
+from delivery import FRESH_FOR, Outbox, PilotError, post_candidate
 from test_listener import CHAT, NOW, message
 
 
@@ -19,6 +19,32 @@ def wire_response(status, fields, body=b""):
 
 
 class DeliveryTransportTests(unittest.TestCase):
+    def test_expiry_in_transit_does_not_block_a_fresh_post(self):
+        box = Outbox(":memory:", 1, CHAT, 0, NOW)
+        self.addCleanup(box.db.close)
+        box.observe(message(100, NOW))
+        box.observe(message(101, NOW + FRESH_FOR - 1))
+        connection = Mock()
+        connection.getresponse.return_value.status = 400
+
+        def send(payload, token):
+            return post_candidate(payload, token, connection_factory=lambda: connection)
+
+        deadline = NOW + FRESH_FOR
+        with patch("delivery.time.time", return_value=deadline - 1):
+            with self.assertRaisesRegex(PilotError, "HTTP 400"):
+                box.try_one("fixture", deadline - 1, send)
+        with patch("delivery.time.time", return_value=deadline):
+            connection.getresponse.return_value.status = 401
+            with self.assertRaisesRegex(PilotError, "HTTP 401"):
+                box.try_one("fixture", deadline - 1, send)
+            connection.getresponse.return_value.status = 400
+            self.assertEqual(box.try_one("fixture", deadline - 1, send), "expired")
+        accepted = Mock(return_value="accepted")
+        self.assertEqual(box.try_one("fixture", deadline, accepted), "accepted")
+        self.assertEqual(accepted.call_args.args[0]["message_id"], "101")
+        self.assertEqual(box.db.execute("SELECT delivered FROM events ORDER BY message").fetchall(), [(2,), (1,)])
+
     def test_lost_ack_body_and_intermediary_timeout_retry_same_post_after_restart(self):
         cases = [
             wire_response("202 Accepted", "Content-Type: application/json\r\nContent-Length: 21", b'{"sta'),

@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 import hosted
 from delivery import PilotError, candidate
 from listener import TelegramRateLimit
+from test_client_review import CLOSED, LEFT, PROTECTED, NativeUpdates
 
 NOW = 1_800_000_000
 CHANNEL = hosted.CHANNEL
@@ -54,6 +55,8 @@ class FakeTelegram:
         return {"@type": "ok"}
 
     def receive(self, timeout):
+        if not timeout:
+            return {}
         self.turns += 1
         if self.turns >= 5:
             self.auth_state = "authorizationStateClosed"
@@ -96,8 +99,63 @@ class HostedTests(unittest.TestCase):
                     hosted.listen(FakeTelegram([(0, [newest]), (60, [newest])]), profile, {}, NOW, "mock")
                 send.assert_not_called()
                 with self.assertRaisesRegex(PilotError, "authorization changed"):
-                    hosted.listen(FakeTelegram([(0, [newest, oldest]), (51, [])]), profile, {}, NOW, "mock")
+                    hosted.listen(FakeTelegram([(0, [newest, oldest, post(50, NOW-1, "Old")])]),
+                                  profile, {}, NOW, "mock")
             self.assertEqual([call.args[0]["code"] for call in send.call_args_list], ["Earlier", "Latest"])
+
+    def test_empty_continuation_cannot_skip_earlier_posts_after_restart(self):
+        recent, earlier, old = post(53, NOW, "Recent"), post(51, NOW, "Earlier"), post(49, NOW-1, "Old")
+        with (tempfile.TemporaryDirectory() as tmp, patch("hosted.time.time", return_value=NOW),
+              patch("hosted.deliver", return_value="accepted") as send, patch("builtins.print")):
+            profile = Path(tmp)
+            with self.assertRaisesRegex(PilotError, "authorization changed"):
+                hosted.listen(FakeTelegram([(0, [recent]), (53, [])]), profile, {}, NOW, "mock")
+            with contextlib.closing(sqlite3.connect(profile/"outbox.sqlite3")) as db:
+                self.assertEqual(db.execute("SELECT message FROM scan_cursor").fetchone(), (0,))
+            send.assert_not_called()
+            with self.assertRaisesRegex(PilotError, "authorization changed"):
+                hosted.listen(FakeTelegram([(0, [recent, earlier, old])]), profile, {}, NOW, "mock")
+            self.assertEqual([call.args[0]["code"] for call in send.call_args_list], ["Earlier", "Recent"])
+
+    def test_stuck_boundary_does_not_prevent_hourly_check_for_missed_posts(self):
+        boundary, missed = post(53, NOW, "Boundary"), post(55, NOW, "Missed")
+        client = FakeTelegram([(0, [boundary]), (53, [boundary]), (53, []),
+                               (0, [missed, boundary]), (53, []), (53, [])])
+        ticks = [0, 0, 60, 3600, 3660]
+        with (tempfile.TemporaryDirectory() as tmp, patch("hosted.time.time", return_value=NOW),
+              patch("hosted.time.monotonic", side_effect=lambda: ticks[client.turns]),
+              patch("hosted.deliver", return_value="accepted") as send, patch("builtins.print")):
+            with self.assertRaisesRegex(PilotError, "authorization changed"):
+                hosted.listen(client, Path(tmp), {}, NOW, "mock")
+            self.assertEqual([call.args[0]["code"] for call in send.call_args_list], ["Boundary", "Missed"])
+
+    def test_access_revoked_immediately_after_history_response_blocks_delivery(self):
+        class HistoryUpdates(NativeUpdates):
+            def td_send(self, client_id, raw):
+                request = json.loads(raw)
+                if request["@type"] == "searchPublicChat":
+                    self.events.append({"@type": "chat", "@extra": request["@extra"], "id": CHANNEL,
+                                        "has_protected_content": False, "type": {"@type": "chatTypeSupergroup",
+                                        "is_channel": True, "supergroup_id": 73}})
+                elif request["@type"] == "getChatHistory":
+                    self.events.append({"@type": "messages", "@extra": request["@extra"],
+                                        "messages": [post(53, NOW, "New"), post(49, NOW-1, "Old")]})
+                    self.events.extend([revocation, CLOSED])
+                else:
+                    super().td_send(client_id, raw)
+
+        for revocation in (CLOSED, {**PROTECTED, "chat_id": CHANNEL}, LEFT):
+            with (self.subTest(update=revocation["@type"]), tempfile.TemporaryDirectory() as tmp,
+                  patch("hosted.time.time", return_value=NOW), patch("hosted.deliver") as send,
+                  patch("builtins.print")):
+                client = hosted.HostedClient(HistoryUpdates([]))
+                client.watched_chat = CHANNEL
+                client.auth_state = "authorizationStateReady"
+                with self.assertRaisesRegex(PilotError, "authorization changed|protects its content|left the selected"):
+                    hosted.listen(client, Path(tmp), {}, NOW, "mock")
+                send.assert_not_called()
+                with contextlib.closing(sqlite3.connect(Path(tmp)/"outbox.sqlite3")) as db:
+                    self.assertEqual(db.execute("SELECT delivered FROM events").fetchone(), (0,))
 
     def test_initial_catchup_without_ready_connection_notification(self):
         client = FakeTelegram([(0, [post(40, NOW, "First"), post(39, NOW-1, "Old")])])
