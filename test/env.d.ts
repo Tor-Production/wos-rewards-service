@@ -8,6 +8,8 @@
  */
 declare namespace Cloudflare {
   interface Env {
+    LIVE_INBOX: DurableObjectNamespace<import("../src/tdlib-live").TdlibLiveInbox>;
+    LIVE_JOBS: Queue<import("../src/discovery/tdlib").TdlibCodeEvent>;
     PILOT_WINDOW: DurableObjectNamespace<import("../src/tdlib-pilot").TdlibPilotWindow>;
     PILOT_JOBS: Queue;
     LOCAL_GATEWAY_ADAPTER: DurableObjectNamespace<

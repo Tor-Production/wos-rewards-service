@@ -14,7 +14,10 @@ import time
 from auth_ui import QrWindow, account_password, login_method
 from delivery import FRESH_FOR, Outbox, PilotError, candidate
 from isolated_pilot import CHANNEL, IsolatedPilot, LauncherStopped, PilotExpired, watch_launcher
-from windows_profile import app_parameters, profile_directory
+
+def profile_directory():
+    from windows_profile import profile_directory as windows_directory
+    return windows_directory()
 
 
 def encode(value):
@@ -23,6 +26,14 @@ def encode(value):
 
 class InvalidAccountPassword(PilotError):
     """Only this specific native response permits a fresh interactive attempt."""
+
+
+class TelegramRateLimit(PilotError):
+    def __init__(self, method, detail):
+        super().__init__(f"Telegram тимчасово обмежив {method} (429). Спробуй пізніше.")
+        # Only retain the wait duration. The rest of a native error may contain private data.
+        wait = re.search(r"(?:retry after |FLOOD_WAIT_)([0-9]{1,10})(?![0-9])", str(detail), re.I)
+        self.seconds = max(60, int(wait[1])) if wait else 3600
 
 
 class Client:
@@ -81,7 +92,7 @@ class Client:
                             and response.get("message") == "PASSWORD_HASH_INVALID"):
                         raise InvalidAccountPassword("Telegram не прийняв хмарний пароль.")
                     if response.get("code") == 429:
-                        raise PilotError(f"Telegram тимчасово обмежив {method} (429). Спробуй пізніше.")
+                        raise TelegramRateLimit(method, response.get("message"))
                     raise PilotError(f"{method} failed (TDLib {response.get('code')}).")
                 return response
         raise PilotError(f"{method} timed out.")
@@ -103,6 +114,7 @@ class Client:
         return window
 
     def authorize(self, profile, *, interactive=True):
+        from windows_profile import app_parameters
         qr = None
         switched_from_password = False
         try:
@@ -331,6 +343,7 @@ def profile_lock(profile, *, check_launcher=None):
 
 
 def main():
+    from windows_profile import app_parameters
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("configure", help="update application credentials without changing the session key")

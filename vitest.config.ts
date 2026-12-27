@@ -101,6 +101,7 @@ export default defineConfig(async () => {
         "experiments/**",
         "dist/**",
         "test/tdlib-pilot-isolated.test.ts",
+        "test/tdlib-live.test.ts",
       ],
       // A Workers pool is substantially heavier than a normal Vitest worker. Keep high-core
       // developer machines and CI runners from trying to boot every test file at once.

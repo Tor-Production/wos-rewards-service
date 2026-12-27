@@ -21,6 +21,12 @@ class PilotError(Exception):
     """A diagnostic that is safe to display without response bodies or credentials."""
 
 
+class RejectedDelivery(PilotError):
+    def __init__(self, status):
+        super().__init__(f"Staging returned HTTP {status}. Event retained; delivery paused.")
+        self.status = status
+
+
 class RetryDelivery(PilotError):
     def __init__(self, delay=0, *, received_at=None):
         super().__init__("Staging is temporarily unavailable.")
@@ -85,7 +91,7 @@ def post_candidate(payload, token, *, connection_factory=staging_connection):
             raise RetryDelivery(retry_delay(response.getheader("Retry-After")),
                                 received_at=math.ceil(time.time()))
         if response.status != 202:
-            raise PilotError(f"Staging returned HTTP {response.status}. Event retained; delivery paused.")
+            raise RejectedDelivery(response.status)
         if response.getheader("Content-Type", "").split(";")[0].strip().lower() != "application/json":
             raise PilotError("Staging returned an unexpected acknowledgement. Event retained.")
         if response.length is not None and response.length > 512:
@@ -145,6 +151,11 @@ class Outbox:
                 (self.user_id, self.chat_id, message_id, json.dumps(event)),
             )
 
+    def _expire(self, key):
+        with self.db:
+            self.db.execute("UPDATE events SET delivered=2 WHERE user=? AND chat=? AND message=?", key)
+        return "expired"
+
     def try_one(self, token, now, send=post_candidate):
         row = self.db.execute(
             """SELECT message, payload FROM events
@@ -156,10 +167,9 @@ class Outbox:
         message_id, encoded = row
         key = self.user_id, self.chat_id, message_id
         event = json.loads(encoded)
-        if datetime.fromisoformat(event["published_at"]).timestamp() + FRESH_FOR <= now:
-            with self.db:
-                self.db.execute("UPDATE events SET delivered=2 WHERE user=? AND chat=? AND message=?", key)
-            return "expired"
+        expires_at = datetime.fromisoformat(event["published_at"]).timestamp() + FRESH_FOR
+        if expires_at <= now:
+            return self._expire(key)
         # All queues target one staging endpoint. A retry time on an old or expired item
         # still governs this endpoint, including records saved by earlier client versions.
         retry_at = self.db.execute("SELECT MAX(retry_at) FROM events").fetchone()[0]
@@ -167,6 +177,11 @@ class Outbox:
             return None
         try:
             status = send(event, token)
+        except RejectedDelivery as exc:
+            # Intake rejects stale posts with HTTP 400. The window can close in transit.
+            if exc.status == 400 and expires_at <= time.time():
+                return self._expire(key)
+            raise
         except RetryDelivery as exc:
             retry_at = min(MAX_RETRY_AT, max(now, exc.received_at or now) + max(30, exc.delay))
             with self.db:

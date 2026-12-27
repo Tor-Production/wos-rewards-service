@@ -1,0 +1,26 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "wos-rewards-tdlib-live-staging",
+  "main": "src/tdlib-live.ts",
+  "compatibility_date": "2026-08-28",
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": { "TDLIB_SOURCE_ENABLED": "true", "TDLIB_CHANNEL_ID": "-1002321668147" },
+  "secrets": { "required": ["TDLIB_INGEST_SECRET"] },
+  "durable_objects": {
+    "bindings": [{ "name": "LIVE_INBOX", "class_name": "TdlibLiveInbox" }],
+  },
+  "migrations": [{ "tag": "tdlib-live-v1", "new_sqlite_classes": ["TdlibLiveInbox"] }],
+  "queues": {
+    "producers": [{ "binding": "LIVE_JOBS", "queue": "wos-rewards-tdlib-live-jobs" }],
+    "consumers": [
+      {
+        "queue": "wos-rewards-tdlib-live-jobs",
+        "dead_letter_queue": "wos-rewards-tdlib-live-dlq",
+        "max_batch_size": 1,
+        "max_batch_timeout": 1,
+        "max_retries": 5,
+      },
+    ],
+  },
+}
