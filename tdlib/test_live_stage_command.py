@@ -79,7 +79,10 @@ class LiveStageCommandTests(unittest.TestCase):
                        oldest_pending=[{"original_message_id": "3", "code": "Example"}])
         completed = dict(accepted_events=1, unique_codes=1, mock_successes=1,
                          recent=[dict(receipt, published_at="2026-12-02T05:00:00.123456789Z")], oldest_pending=[])
-        for data in (empty, pending, completed):
+        forwarded = dict(completed, bridge_pending=0, bridge_accepted=1, bridge_duplicate=0, bridge_rejected=0,
+                         recent=[dict(receipt, bridge_status="accepted")])
+        isolated = dict(forwarded, bridge_accepted=0, recent=[dict(receipt, bridge_status=None)])
+        for data in (empty, pending, completed, forwarded, isolated):
             with patch.object(stage, "local_key", return_value="fixture") as key:
                 with patch.object(stage.http.client, "HTTPSConnection") as connection:
                     conn = connection.return_value
@@ -92,3 +95,19 @@ class LiveStageCommandTests(unittest.TestCase):
                 key.assert_called_once_with(Path("continuous-key.dpapi"), create=False)
                 conn.request.assert_called_once_with("GET", "/tdlib-status", headers={"Authorization": "Bearer fixture"})
                 self.assertEqual(json.loads(output.getvalue()), data)
+
+    def test_status_rejects_untrusted_or_incomplete_bridge_fields(self):
+        valid = dict(accepted_events=0, unique_codes=0, mock_successes=0, recent=[], oldest_pending=[])
+        receipt = dict(message_id="3", original_message_id="3", code="Example",
+                       published_at="2026-12-02T05:00:00Z", accepted_at=1, completed_at=2)
+        for invalid in (dict(bridge_pending=1), dict(recent=[dict(receipt, bridge_status="invalid")])):
+            with (patch.object(stage, "local_key", return_value="fixture"),
+                  patch.object(stage.http.client, "HTTPSConnection") as connection,
+                  contextlib.redirect_stdout(io.StringIO()) as output):
+                response = connection.return_value.getresponse.return_value
+                response.status = 200
+                response.getheader.return_value = "application/json"
+                response.read.return_value = json.dumps({**valid, **invalid}).encode("ascii")
+                with self.assertRaises(stage.PilotError):
+                    stage.status(Path("."))
+                self.assertEqual(output.getvalue(), "")

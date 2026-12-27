@@ -187,13 +187,19 @@ export function openTdlibDistribution(
   config: AppConfig,
   event: TdlibCodeEvent,
   now: Date,
+  mode: "pilot" | "bridge" = "pilot",
 ): Promise<DiscoveryResult> {
   const eventId = `tdlib:${event.chat_id}:${event.message_id}`;
   const acceptanceId = crypto.randomUUID();
+  // A bridge duplicate is final at INSERT. Updating it from pending would let
+  // migration 0012 reactivate a previously withdrawn community code.
   const marker = db
     .prepare(
       `INSERT INTO tdlib_code_events(event_id,chat_id,message_id,code,published_at,accepted_at,acceptance_id,status)
-     VALUES (?1,?2,?3,?4,?5,?6,?7,'pending') ON CONFLICT(event_id) DO NOTHING`,
+     VALUES (?1,?2,?3,?4,?5,?6,?7,
+       CASE WHEN ?8=1 AND EXISTS (SELECT 1 FROM gift_codes WHERE code=?4)
+       THEN 'duplicate_code' ELSE 'pending' END)
+     ON CONFLICT(event_id) DO NOTHING`,
     )
     .bind(
       eventId,
@@ -203,6 +209,7 @@ export function openTdlibDistribution(
       event.published_at,
       now.toISOString(),
       acceptanceId,
+      mode === "bridge" ? 1 : 0,
     );
   return commitDistribution(db, config, event.code, now, {
     table: "tdlib_code_events",
@@ -237,6 +244,7 @@ async function commitDistribution(
   const context = JSON.stringify({
     version: 1,
     code,
+    ...(source === "tdlib-staging" ? { telegramMock: true } : {}),
     channelId: receipt.channelId,
     maxLength: config.discordMessageMaxLength,
     maxChunks: config.summaryMaxChunks,

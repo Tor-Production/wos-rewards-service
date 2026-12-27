@@ -1,10 +1,15 @@
+import { WorkerEntrypoint } from "cloudflare:workers";
 import { DISCOVERY_MAX_BODY_BYTES, isFollowCodeEvent } from "../shared/discord-follow";
 import { discordFollowSource } from "./discovery/discord-follow";
 import { handleTdlibCode } from "./discovery/tdlib";
 import { readBoundedEvent } from "./manual-code/transport";
-import { openDiscoveredDistribution } from "./operations/distribution";
+import {
+  isBridgeCandidate,
+  type BridgeResult,
+  type TelegramReceiver,
+} from "./discovery/telegram-bridge";
 import { scheduledWork, queueWork } from "./runtime/handlers";
-import { ConfigurationError, loadConfig } from "./config";
+import { ConfigurationError, loadConfig, loadTelegramBridgeConfig } from "./config";
 import { acknowledgement, errorResponse, manualCodeResponse } from "./http/responses";
 import { acceptRegistrationEvent } from "./ingest/acceptance";
 import { verifyIngestionAuth } from "./ingest/auth";
@@ -14,12 +19,33 @@ import { parseRegistration } from "./ingest/registration-parser";
 import { readRegistrationEvent } from "./ingest/transport";
 import { INLINE_DISPATCH_LIMIT } from "./limits";
 import { readManualCodeCommand } from "./manual-code/transport";
-import { openDistribution } from "./operations/distribution";
+import {
+  openDiscoveredDistribution,
+  openDistribution,
+  openTdlibDistribution,
+} from "./operations/distribution";
 import { dispatchOutbox } from "./outbox/dispatcher";
 
 // Named export only: Vitest binds this class through an explicit test-only Miniflare option.
 // No Durable Object binding, migration, route or start trigger exists in wrangler.jsonc.
 export { LocalDiscordGatewayAdapter } from "./discord/gateway/local-durable-object";
+
+/** Private service binding only. The public Windows pilot retains its separate delivery gate. */
+export class TelegramStaging extends WorkerEntrypoint<Env> implements TelegramReceiver {
+  async acceptTelegram(event: unknown, after: string): Promise<BridgeResult> {
+    const now = new Date();
+    try {
+      const config = loadTelegramBridgeConfig(this.env, after, now);
+      if (!config) return "unavailable";
+      if (!isBridgeCandidate(event, after, now)) return "rejected";
+      const result = await openTdlibDistribution(this.env.STAGING_DB, config, event, now, "bridge");
+      return result.kind === "accepted" ? "accepted" : "duplicate";
+    } catch {
+      // Never send configuration, SQL errors or credentials across the binding.
+      return "unavailable";
+    }
+  }
+}
 
 export default {
   async fetch(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {

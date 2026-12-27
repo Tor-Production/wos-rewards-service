@@ -1,6 +1,14 @@
 import { env, exports } from "cloudflare:workers";
-import { createMessageBatch, evictDurableObject, runInDurableObject } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import {
+  createExecutionContext,
+  createMessageBatch,
+  evictDurableObject,
+  getQueueResult,
+  reset,
+  runInDurableObject,
+} from "cloudflare:test";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { TelegramReceiver } from "../src/discovery/telegram-bridge";
 import type { TdlibCodeEvent } from "../src/discovery/tdlib";
 import worker, { TdlibLiveInbox } from "../src/tdlib-live";
 
@@ -8,6 +16,8 @@ const source = "-1002321668147";
 const credential = "synthetic-live-runtime-test-credential";
 const queue = "wos-rewards-tdlib-live-jobs";
 const inbox = () => env.LIVE_INBOX.getByName(source);
+beforeEach(async () => await reset());
+
 const config = () => ({
   LIVE_INBOX: env.LIVE_INBOX,
   LIVE_JOBS: env.LIVE_JOBS,
@@ -38,6 +48,127 @@ function consume(event: TdlibCodeEvent, queueName = queue) {
     config(),
   );
 }
+
+const after = new Date(Date.now() - 60_000).toISOString().slice(0, 19) + "Z";
+const active = () => ({ ...env, ...config(), TDLIB_BRIDGE_AFTER: after });
+
+async function deliver(body: unknown, bindings: Parameters<typeof worker.queue>[1] = active()) {
+  const batch = createMessageBatch(queue, [
+    { id: "delivery", body, timestamp: new Date(), attempts: 1 },
+  ]);
+  await worker.queue(batch, bindings);
+  return getQueueResult(batch, createExecutionContext());
+}
+
+describe("private Telegram staging bridge", () => {
+  it("pins eligibility at intake and sends only a new post through the named service binding", async () => {
+    const before = sample("700", "SeenWhileDisabled");
+    const boundary = { ...sample("701", "Boundary"), published_at: after };
+    const first = sample("702", "NewCode");
+    const queued = await runInDurableObject(inbox(), async (_instance, ctx) => {
+      const jobs: unknown[] = [];
+      const LIVE_JOBS = new Proxy(env.LIVE_JOBS, {
+        get(target, key) {
+          if (key !== "send") return Reflect.get(target, key);
+          return async (job: unknown) => jobs.push(job);
+        },
+      });
+      await new TdlibLiveInbox(ctx, { ...config(), LIVE_JOBS }).accept(before);
+      const live = new TdlibLiveInbox(ctx, { ...active(), LIVE_JOBS });
+      await live.accept(boundary);
+      await live.accept(first);
+      await live.accept(first);
+      await live.accept({ ...before, message_id: "703" });
+      await live.accept({ ...first, message_id: "704" });
+      return jobs;
+    });
+    expect(queued).toEqual([before, boundary, { event: first, after }]);
+    await evictDurableObject(inbox());
+    for (const job of queued) expect((await deliver(job)).explicitAcks).toEqual(["delivery"]);
+    expect(await inbox().status()).toMatchObject({
+      unique_codes: 3,
+      mock_successes: 3,
+      bridge_pending: 0,
+      bridge_accepted: 1,
+      recent: [
+        { message_id: "704", bridge_status: null },
+        { message_id: "703", bridge_status: null },
+        { message_id: "702", bridge_status: "accepted" },
+        { message_id: "701", bridge_status: null },
+        { message_id: "700", bridge_status: null },
+      ],
+    });
+  });
+
+  it("keeps preexisting codes isolated even on delayed job reconstruction and reposts", async () => {
+    const event = sample("710", "Legacy");
+    const acceptTelegram = vi.fn<TelegramReceiver["acceptTelegram"]>();
+    const bindings = { ...active(), PRIMARY_STAGING: { acceptTelegram } };
+    await deliver(event, bindings);
+    await deliver({ event, after }, bindings);
+    await deliver({ event: { ...event, message_id: "711" }, after }, bindings);
+    expect(acceptTelegram).not.toHaveBeenCalled();
+    expect(await inbox().status()).toMatchObject({ unique_codes: 1, bridge_pending: 0 });
+  });
+
+  it("retries a lost RPC reply independently of the completed mock and records the duplicate ack", async () => {
+    const event = sample("720", "RetryCode");
+    const job = { event, after };
+    const acceptTelegram = vi
+      .fn<TelegramReceiver["acceptTelegram"]>()
+      .mockRejectedValueOnce(new Error("reply lost"))
+      .mockResolvedValueOnce("unavailable")
+      .mockResolvedValueOnce("duplicate");
+    const bindings = { ...active(), PRIMARY_STAGING: { acceptTelegram } };
+    for (const current of [
+      { ...config(), TDLIB_BRIDGE_AFTER: after },
+      { ...bindings, TDLIB_BRIDGE_AFTER: "" },
+      { ...bindings, TDLIB_BRIDGE_AFTER: "2020-01-01T00:00:00Z" },
+      { ...bindings, TDLIB_SOURCE_ENABLED: "false" },
+      bindings,
+      bindings,
+    ]) {
+      expect((await deliver(job, current)).retryMessages).toEqual([{ msgId: "delivery" }]);
+    }
+    expect(await inbox().status()).toMatchObject({ mock_successes: 1, bridge_pending: 1 });
+    await evictDurableObject(inbox());
+    expect((await deliver(job, bindings)).explicitAcks).toEqual(["delivery"]);
+    await deliver(job, bindings);
+    expect(acceptTelegram).toHaveBeenCalledTimes(3);
+    expect(acceptTelegram).toHaveBeenLastCalledWith(event, after);
+    expect(await inbox().status()).toMatchObject({
+      mock_successes: 1,
+      bridge_pending: 0,
+      bridge_duplicate: 1,
+    });
+  });
+
+  it("rejects malformed envelopes and never forwards expired or terminally rejected jobs again", async () => {
+    const event = sample("730", "Declined");
+    const acceptTelegram = vi
+      .fn<TelegramReceiver["acceptTelegram"]>()
+      .mockResolvedValue("rejected");
+    const bindings = { ...active(), PRIMARY_STAGING: { acceptTelegram } };
+    for (const invalid of [
+      { event, after, extra: true },
+      { event, after: "invalid" },
+      { event: { ...event, chat_id: "-1003" }, after },
+      { event: { ...event, published_at: after }, after },
+    ])
+      await expect(deliver(invalid, bindings)).rejects.toThrow("invalid_live_job");
+    await deliver({ event, after }, bindings);
+    await deliver({ event, after }, bindings);
+    const old = "2020-01-01T00:00:00Z";
+    const expired = { ...sample("731", "Expired"), published_at: "2020-01-02T00:00:00Z" };
+    await deliver({ event: expired, after: old }, { ...bindings, TDLIB_BRIDGE_AFTER: old });
+    expect(acceptTelegram).toHaveBeenCalledTimes(1);
+    expect(await inbox().status()).toMatchObject({
+      mock_successes: 2,
+      bridge_rejected: 2,
+      bridge_pending: 0,
+    });
+  });
+});
 
 describe("continuous isolated TDLib staging", () => {
   it("only accepts the authenticated, recent, allowlisted source", async () => {

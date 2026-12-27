@@ -72,7 +72,7 @@ export function isTdlibCodePayload(value: unknown, now: Date): value is TdlibCod
   return true;
 }
 
-function isFreshTdlibCode(value: unknown, now: Date): value is TdlibCodeEvent {
+export function isFreshTdlibCode(value: unknown, now: Date): value is TdlibCodeEvent {
   if (!isTdlibCodePayload(value, now)) return false;
   const age = now.getTime() - Date.parse(value.published_at);
   return age >= -60_000 && age <= 48 * 60 * 60_000;

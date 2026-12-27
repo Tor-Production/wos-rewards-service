@@ -10,6 +10,7 @@ interface Context {
   label?: string;
   playerId?: string;
   code?: string;
+  telegramMock?: boolean;
   maxLength: number;
   maxChunks: number;
 }
@@ -80,11 +81,12 @@ function safeCode(code: string): string {
 }
 function line(row: Row, ctx: Context, capacity = 160): string {
   const subject = ctx.code ? row.display_label : safeCode(row.code);
+  const success = ctx.telegramMock ? "mock success" : "applied";
   const status =
     row.reason_code === "outcome_uncertain"
       ? "verification needed"
       : row.status === "success" || row.status === "already_redeemed"
-        ? "applied"
+        ? success
         : row.status === "still_pending"
           ? "unfinished"
           : row.reason_code === "state_reevaluation_limit"
@@ -96,7 +98,15 @@ function header(op: Operation, ctx: Context): string {
   const applied = (op.success_count ?? 0) + (op.already_redeemed_count ?? 0);
   const failed = (op.permanent_failure_count ?? 0) + (op.retry_exhausted_count ?? 0);
   const unfinished = op.expected_count - (op.completed_count ?? 0);
-  return `${ctx.code ? `Code ${safeCode(ctx.code)}` : short(ctx.label ?? "Registration", 48)}\n${ctx.code ? `Applied to ${applied} players` : `${applied} codes applied`}; ${failed} failed; ${op.uncertain_count ? `${op.uncertain_count} need verification; ` : ""}${unfinished} unfinished.\n`;
+  const title = ctx.code ? `Code ${safeCode(ctx.code)}` : short(ctx.label ?? "Registration", 48);
+  const result = ctx.telegramMock
+    ? `${applied} simulated success${applied === 1 ? "" : "es"}`
+    : ctx.code
+      ? `Applied to ${applied} players`
+      : `${applied} codes applied`;
+  // A registration can include codes from several sources in the same mock run.
+  const banner = ctx.telegramMock ? `${ctx.code ? "Telegram · " : ""}STAGING MOCK\n` : "";
+  return `${banner}${title}\n${result}; ${failed} failed; ${op.uncertain_count ? `${op.uncertain_count} need verification; ` : ""}${unfinished} unfinished.\n`;
 }
 
 /** One pass/page per call. Cursors and all page output commit together. */

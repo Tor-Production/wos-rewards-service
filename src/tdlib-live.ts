@@ -1,5 +1,12 @@
 import { DurableObject } from "cloudflare:workers";
 import {
+  isActiveBridge,
+  isBridgeCandidate,
+  telegramChannel as sourceChannel,
+  type BridgeResult,
+  type TelegramReceiver,
+} from "./discovery/telegram-bridge";
+import {
   isTdlibCodePayload,
   loadTdlibSource,
   readTdlibCode,
@@ -9,20 +16,29 @@ import { errorResponse, manualCodeResponse } from "./http/responses";
 import { verifyIngestionAuth } from "./ingest/auth";
 import { MockWhiteoutProvider } from "./providers/mock-whiteout-provider";
 
-const sourceChannel = "-1002321668147";
 const queueName = "wos-rewards-tdlib-live-jobs";
 const mockPlayer = { playerId: "900000000000000001", state: "0" };
+
+type LiveJob = TdlibCodeEvent | { event: TdlibCodeEvent; after: string };
+type BridgeStatus = Exclude<BridgeResult, "unavailable">;
 
 interface LiveBindings {
   TDLIB_CHANNEL_ID: string;
   TDLIB_SOURCE_ENABLED: string;
   TDLIB_INGEST_SECRET: string;
-  LIVE_JOBS: Queue<TdlibCodeEvent>;
+  TDLIB_BRIDGE_AFTER?: string;
+  PRIMARY_STAGING?: TelegramReceiver;
+  LIVE_JOBS: Queue<LiveJob>;
   LIVE_INBOX: DurableObjectNamespace<TdlibLiveInbox>;
 }
 
 type Post = { code: string; published_at: string };
-type Code = { completed_at: number | null };
+type Code = {
+  completed_at: number | null;
+  original_message_id: string;
+  bridge_after: string | null;
+  bridge_status: "pending" | BridgeStatus | null;
+};
 type IntakeResult = "accepted" | "duplicate" | "conflict" | "unavailable";
 
 export class TdlibLiveInbox extends DurableObject<LiveBindings> {
@@ -34,6 +50,10 @@ export class TdlibLiveInbox extends DurableObject<LiveBindings> {
     CREATE TABLE IF NOT EXISTS posts (
       message_id TEXT PRIMARY KEY, code TEXT NOT NULL REFERENCES codes(code),
       published_at TEXT NOT NULL, accepted_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+    CREATE TABLE IF NOT EXISTS bridge (
+      code TEXT PRIMARY KEY REFERENCES codes(code), activation TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','accepted','duplicate','rejected'))
     );`);
   }
 
@@ -45,17 +65,28 @@ export class TdlibLiveInbox extends DurableObject<LiveBindings> {
 
   private code(value: string) {
     return this.ctx.storage.sql
-      .exec<Code>("SELECT completed_at FROM codes WHERE code=?", value)
+      .exec<Code>(
+        `SELECT c.completed_at,c.original_message_id,b.activation AS bridge_after,b.status AS bridge_status
+         FROM codes c LEFT JOIN bridge b ON b.code=c.code WHERE c.code=?`,
+        value,
+      )
       .toArray()[0];
   }
 
-  private record(event: TdlibCodeEvent) {
+  private record(event: TdlibCodeEvent, after?: string) {
     this.ctx.storage.transactionSync(() => {
-      this.ctx.storage.sql.exec(
+      const inserted = this.ctx.storage.sql.exec(
         "INSERT INTO codes(code,original_message_id) VALUES (?,?) ON CONFLICT(code) DO NOTHING",
         event.code,
         event.message_id,
-      );
+      ).rowsWritten;
+      // A delayed job or a repost must never promote an existing code.
+      if (inserted && after)
+        this.ctx.storage.sql.exec(
+          "INSERT INTO bridge(code,activation) VALUES (?,?)",
+          event.code,
+          after,
+        );
       this.ctx.storage.sql.exec(
         "INSERT INTO posts(message_id,code,published_at) VALUES (?,?,?)",
         event.message_id,
@@ -74,41 +105,61 @@ export class TdlibLiveInbox extends DurableObject<LiveBindings> {
           : "conflict";
       }
       const existing = this.code(event.code);
+      const activation = this.env.TDLIB_BRIDGE_AFTER;
+      const after =
+        !existing && activation && isBridgeCandidate(event, activation, new Date())
+          ? activation
+          : undefined;
       if (!existing) {
         // Queue the complete validated event before acknowledging any new code.
         // The consumer can reconstruct the receipt even if the producer dies here.
         try {
-          await this.env.LIVE_JOBS.send(event);
+          await this.env.LIVE_JOBS.send(after ? { event, after } : event);
         } catch {
           return "unavailable";
         }
       }
-      this.record(event);
+      this.record(event, after);
       return existing ? "duplicate" : "accepted";
     });
   }
 
-  redeem(event: TdlibCodeEvent): Promise<"completed" | "conflict"> {
+  redeem(event: TdlibCodeEvent, after?: string): Promise<"completed" | "conflict" | "forward"> {
     return this.ctx.blockConcurrencyWhile(async () => {
       const post = this.post(event.message_id);
       if (post && (post.code !== event.code || post.published_at !== event.published_at))
         return "conflict";
-      if (!post) this.record(event);
-      if (this.code(event.code)?.completed_at != null) return "completed";
-      const result = await new MockWhiteoutProvider().redeem(
-        mockPlayer,
-        event.code,
-        `tdlib-live:${sourceChannel}:${event.code}:${mockPlayer.playerId}`,
-      );
-      if (result.outcome !== "success" || !result.providerReceipt)
-        throw new Error("unexpected_mock_result");
-      this.ctx.storage.sql.exec(
-        "UPDATE codes SET completed_at=unixepoch(),mock_receipt=? WHERE code=?",
-        result.providerReceipt,
-        event.code,
-      );
-      return "completed";
+      if (!post) this.record(event, after);
+      const code = this.code(event.code)!;
+      if (code.completed_at == null) {
+        const result = await new MockWhiteoutProvider().redeem(
+          mockPlayer,
+          event.code,
+          `tdlib-live:${sourceChannel}:${event.code}:${mockPlayer.playerId}`,
+        );
+        if (result.outcome !== "success" || !result.providerReceipt)
+          throw new Error("unexpected_mock_result");
+        this.ctx.storage.sql.exec(
+          "UPDATE codes SET completed_at=unixepoch(),mock_receipt=? WHERE code=?",
+          result.providerReceipt,
+          event.code,
+        );
+      }
+      return code.original_message_id === event.message_id &&
+        code.bridge_status === "pending" &&
+        code.bridge_after === after
+        ? "forward"
+        : "completed";
     });
+  }
+
+  async finishBridge(code: string, after: string, result: BridgeStatus) {
+    this.ctx.storage.sql.exec(
+      "UPDATE bridge SET status=? WHERE code=? AND activation=? AND status='pending'",
+      result,
+      code,
+      after,
+    );
   }
 
   async status() {
@@ -116,6 +167,14 @@ export class TdlibLiveInbox extends DurableObject<LiveBindings> {
     const totals = sql
       .exec<{ accepted_events: number; unique_codes: number; mock_successes: number }>(
         "SELECT (SELECT COUNT(*) FROM posts) AS accepted_events, COUNT(*) AS unique_codes, COUNT(completed_at) AS mock_successes FROM codes",
+      )
+      .one();
+    const bridge = sql
+      .exec<Record<string, number>>(
+        `SELECT COUNT(*) FILTER (WHERE status='pending') AS bridge_pending,
+                COUNT(*) FILTER (WHERE status='accepted') AS bridge_accepted,
+                COUNT(*) FILTER (WHERE status='duplicate') AS bridge_duplicate,
+                COUNT(*) FILTER (WHERE status='rejected') AS bridge_rejected FROM bridge`,
       )
       .one();
     const recent = sql
@@ -126,9 +185,12 @@ export class TdlibLiveInbox extends DurableObject<LiveBindings> {
         accepted_at: number;
         original_message_id: string;
         completed_at: number | null;
+        bridge_status: Code["bridge_status"];
       }>(
-        `SELECT p.message_id,p.code,p.published_at,p.accepted_at,c.original_message_id,c.completed_at
-        FROM posts p JOIN codes c ON c.code=p.code ORDER BY p.rowid DESC LIMIT 20`,
+        `SELECT p.message_id,p.code,p.published_at,p.accepted_at,c.original_message_id,c.completed_at,
+          b.status AS bridge_status FROM posts p JOIN codes c ON c.code=p.code
+          LEFT JOIN bridge b ON b.code=c.code AND p.message_id=c.original_message_id
+          ORDER BY p.rowid DESC LIMIT 20`,
       )
       .toArray();
     const oldest_pending = sql
@@ -136,7 +198,45 @@ export class TdlibLiveInbox extends DurableObject<LiveBindings> {
         "SELECT code,original_message_id FROM codes WHERE completed_at IS NULL ORDER BY rowid LIMIT 20",
       )
       .toArray();
-    return { ...totals, recent, oldest_pending };
+    return { ...totals, ...bridge, recent, oldest_pending };
+  }
+}
+
+function readJob(body: unknown, now: Date): { event: TdlibCodeEvent; after?: string } {
+  // Legacy jobs must complete locally, even after a later activation.
+  if (isTdlibCodePayload(body, now) && body.chat_id === sourceChannel) return { event: body };
+  if (
+    body &&
+    typeof body === "object" &&
+    "event" in body &&
+    "after" in body &&
+    Object.keys(body).length === 2 &&
+    isActiveBridge(body.after, now) &&
+    isTdlibCodePayload(body.event, now) &&
+    body.event.chat_id === sourceChannel &&
+    Date.parse(body.event.published_at) > Date.parse(body.after)
+  )
+    return { event: body.event, after: body.after };
+  throw new Error("invalid_live_job");
+}
+
+async function forward(
+  env: LiveBindings,
+  event: TdlibCodeEvent,
+  after: string,
+): Promise<BridgeResult> {
+  if (
+    env.TDLIB_BRIDGE_AFTER !== after ||
+    !env.PRIMARY_STAGING ||
+    loadTdlibSource({ ...env }, [])?.chatId !== sourceChannel
+  )
+    return "unavailable";
+  if (!isBridgeCandidate(event, after, new Date())) return "rejected";
+  try {
+    return await env.PRIMARY_STAGING.acceptTelegram(event, after);
+  } catch {
+    // A lost reply may follow a committed D1 batch. Retry the exact same event.
+    return "unavailable";
   }
 }
 
@@ -171,10 +271,17 @@ export default {
     if (batch.queue !== queueName) throw new Error("unexpected_live_queue");
     const inbox = env.LIVE_INBOX.getByName(sourceChannel);
     for (const message of batch.messages) {
-      // Freshness was checked at HTTP intake. A delayed job must still complete.
-      if (!isTdlibCodePayload(message.body, new Date()) || message.body.chat_id !== sourceChannel)
-        throw new Error("invalid_live_job");
-      if ((await inbox.redeem(message.body)) === "conflict") throw new Error("live_job_conflict");
+      const { event, after } = readJob(message.body, new Date());
+      const state = await inbox.redeem(event, after);
+      if (state === "conflict") throw new Error("live_job_conflict");
+      if (state === "forward" && after) {
+        const result = await forward(env, event, after);
+        if (result === "unavailable") {
+          message.retry({ delaySeconds: 60 });
+          continue;
+        }
+        await inbox.finishBridge(event.code, after, result);
+      }
       message.ack();
     }
   },

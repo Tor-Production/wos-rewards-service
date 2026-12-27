@@ -5,7 +5,18 @@
   "compatibility_date": "2026-08-28",
   "workers_dev": true,
   "preview_urls": false,
-  "vars": { "TDLIB_SOURCE_ENABLED": "true", "TDLIB_CHANNEL_ID": "-1002321668147" },
+  "vars": {
+    "TDLIB_SOURCE_ENABLED": "true",
+    "TDLIB_CHANNEL_ID": "-1002321668147",
+    "TDLIB_BRIDGE_AFTER": "",
+  },
+  "services": [
+    {
+      "binding": "PRIMARY_STAGING",
+      "service": "wos-rewards-service-staging",
+      "entrypoint": "TelegramStaging",
+    },
+  ],
   "secrets": { "required": ["TDLIB_INGEST_SECRET"] },
   "durable_objects": {
     "bindings": [{ "name": "LIVE_INBOX", "class_name": "TdlibLiveInbox" }],

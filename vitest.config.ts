@@ -22,7 +22,10 @@ export default defineConfig(async () => {
       cloudflareTest({
         // Explicit because the local class is a named export without a deployable Wrangler
         // namespace or migration. This metadata is consumed only by the Vitest worker pool.
-        additionalExports: { LocalDiscordGatewayAdapter: "DurableObject" },
+        additionalExports: {
+          LocalDiscordGatewayAdapter: "DurableObject",
+          TelegramStaging: "WorkerEntrypoint",
+        },
         // Run every test inside the Workers runtime, against the same `staging` variables
         // and bindings a staging deploy would use. `STAGING_DB` resolves to a local
         // Miniflare D1 database; no remote database is ever contacted.

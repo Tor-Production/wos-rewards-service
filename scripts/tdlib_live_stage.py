@@ -91,6 +91,10 @@ def status(profile):
         conn.close()
 
     counts = {name: data[name] for name in ("accepted_events", "unique_codes", "mock_successes")}
+    # Older Workers have no bridge ledger. Never report unknown counters as zero.
+    states = ("pending", "accepted", "duplicate", "rejected")
+    if any("bridge_" + state in data for state in states):
+        counts.update({"bridge_" + state: data.get("bridge_" + state) for state in states})
     if any(type(value) is not int or value < 0 for value in counts.values()):
         raise PilotError("Invalid staging totals.")
     if not isinstance(data["recent"], list) or len(data["recent"]) > 20:
@@ -99,6 +103,10 @@ def status(profile):
     for row in data["recent"]:
         fields = ("message_id", "original_message_id", "code", "published_at", "accepted_at", "completed_at")
         receipt = {key: row[key] for key in fields}
+        if "bridge_status" in row:
+            if row["bridge_status"] is not None and row["bridge_status"] not in states:
+                raise PilotError("Invalid staging bridge status.")
+            receipt["bridge_status"] = row["bridge_status"]
         if (any(not re.fullmatch(r"[1-9][0-9]{0,15}", str(receipt[k]))
                 for k in ("message_id", "original_message_id"))
                 or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", receipt["code"])
