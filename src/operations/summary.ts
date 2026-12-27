@@ -10,6 +10,7 @@ interface Context {
   label?: string;
   playerId?: string;
   code?: string;
+  telegramMock?: boolean;
   maxLength: number;
   maxChunks: number;
 }
@@ -34,7 +35,7 @@ interface Operation {
 }
 interface Row {
   source_id?: number;
-  code_label?: string;
+  has_code_label?: number;
   player_id: string;
   code: string;
   status: string;
@@ -78,13 +79,23 @@ function short(value: string, max: number): string {
 function safeCode(code: string): string {
   return short(code.replace(/[\p{Cc}\p{Cf}]/gu, " "), 32).replace(/[\\`*_~|<>@#[\]()!]/gu, "\\$&");
 }
+// Layout and rendering must use identical inputs, including the legacy raw-code fallback.
+const snapshotRows = `SELECT player_id,COALESCE(code_label,substr(code,1,64)) AS code,
+  code_label IS NOT NULL AS has_code_label,status,reason_code,substr(display_label,1,160) AS display_label,
+  sort_key FROM summary_item_snapshot`;
 function line(row: Row, ctx: Context, capacity = 160): string {
-  const subject = ctx.code ? row.display_label : safeCode(row.code);
+  // Telegram registration labels are already escaped at seal time. Preserve older layouts.
+  const subject = ctx.code
+    ? row.display_label
+    : ctx.telegramMock && row.has_code_label
+      ? row.code
+      : safeCode(row.code);
+  const success = ctx.telegramMock ? "mock success" : "applied";
   const status =
     row.reason_code === "outcome_uncertain"
       ? "verification needed"
       : row.status === "success" || row.status === "already_redeemed"
-        ? "applied"
+        ? success
         : row.status === "still_pending"
           ? "unfinished"
           : row.reason_code === "state_reevaluation_limit"
@@ -96,7 +107,15 @@ function header(op: Operation, ctx: Context): string {
   const applied = (op.success_count ?? 0) + (op.already_redeemed_count ?? 0);
   const failed = (op.permanent_failure_count ?? 0) + (op.retry_exhausted_count ?? 0);
   const unfinished = op.expected_count - (op.completed_count ?? 0);
-  return `${ctx.code ? `Code ${safeCode(ctx.code)}` : short(ctx.label ?? "Registration", 48)}\n${ctx.code ? `Applied to ${applied} players` : `${applied} codes applied`}; ${failed} failed; ${op.uncertain_count ? `${op.uncertain_count} need verification; ` : ""}${unfinished} unfinished.\n`;
+  const title = ctx.code ? `Code ${safeCode(ctx.code)}` : short(ctx.label ?? "Registration", 48);
+  const result = ctx.telegramMock
+    ? `${applied} simulated success${applied === 1 ? "" : "es"}`
+    : ctx.code
+      ? `Applied to ${applied} players`
+      : `${applied} codes applied`;
+  // A registration can include codes from several sources in the same mock run.
+  const banner = ctx.telegramMock ? `${ctx.code ? "Telegram · " : ""}STAGING MOCK\n` : "";
+  return `${banner}${title}\n${result}; ${failed} failed; ${op.uncertain_count ? `${op.uncertain_count} need verification; ` : ""}${unfinished} unfinished.\n`;
 }
 
 /** One pass/page per call. Cursors and all page output commit together. */
@@ -192,7 +211,7 @@ export async function summaryPage(db: D1Database, now: string): Promise<void> {
     const rows = (
       await db
         .prepare(
-          "SELECT player_id,COALESCE(code_label,substr(code,1,64)) AS code,status,reason_code,substr(display_label,1,160) AS display_label,sort_key FROM summary_item_snapshot WHERE operation_id=?1 AND sort_key>?2 ORDER BY sort_key LIMIT 128",
+          `${snapshotRows} WHERE operation_id=?1 AND sort_key>?2 ORDER BY sort_key LIMIT 128`,
         )
         .bind(op.operation_id, op.summary_layout_cursor ?? "")
         .all<Row>()
@@ -282,7 +301,7 @@ export async function summaryPage(db: D1Database, now: string): Promise<void> {
   const rows = (
     await db
       .prepare(
-        "SELECT player_id,COALESCE(code_label,substr(code,1,64)) AS code,status,reason_code,substr(display_label,1,160) AS display_label,sort_key FROM summary_item_snapshot WHERE operation_id=?1 AND sort_key BETWEEN ?2 AND ?3 ORDER BY sort_key LIMIT 256",
+        `${snapshotRows} WHERE operation_id=?1 AND sort_key BETWEEN ?2 AND ?3 ORDER BY sort_key LIMIT 256`,
       )
       .bind(op.operation_id, layout.first_sort_key, layout.last_sort_key)
       .all<Row>()

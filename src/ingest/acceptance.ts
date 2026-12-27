@@ -137,8 +137,10 @@ export async function acceptRegistrationEvent(input: AcceptanceInput): Promise<A
          expansion_state, expansion_cursor, state, deadline_at, summary_state, created_at, updated_at, summary_context)
         SELECT ?1, 'registration_run', 'discord_event', ?2, ?3,
           CASE WHEN c.n <= ?4 THEN c.n ELSE -1 END,
-          'expanded', NULL, 'pending', ?5, 'none', ?3, ?3, ?6
-        FROM (SELECT COUNT(*) AS n FROM gift_codes WHERE status='active') c`,
+          'expanded', NULL, 'pending', ?5, 'none', ?3, ?3,
+          CASE WHEN c.has_telegram THEN json_set(?6,'$.telegramMock',json('true')) ELSE ?6 END
+        FROM (SELECT COUNT(*) AS n, MAX(source='tdlib-staging') AS has_telegram
+              FROM gift_codes WHERE status='active') c`,
         )
         .bind(
           operationId,

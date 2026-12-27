@@ -1,6 +1,7 @@
 """Provision the continuous staging receiver once, or read its authenticated receipts."""
 
 import argparse
+from datetime import datetime
 import hashlib
 import http.client
 import json
@@ -73,6 +74,33 @@ def deploy(profile):
     print("Continuous staging version:", version[1] if version else "see Wrangler deployments list")
 
 
+def pending_receipts(items, *, bridge=False):
+    if not isinstance(items, list) or len(items) > 20:
+        raise PilotError("Invalid pending receipt list.")
+    receipts = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise PilotError("Invalid pending staging receipt.")
+        message_id, code = item.get("original_message_id"), item.get("code")
+        if (not isinstance(message_id, str) or not re.fullmatch(r"[1-9][0-9]{0,15}", message_id)
+                or int(message_id) > 2**53 - 1
+                or not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", code)):
+            raise PilotError("Invalid pending staging receipt.")
+        receipt = {"original_message_id": message_id, "code": code}
+        if bridge:
+            activation = item.get("activation")
+            if not isinstance(activation, str) or not re.fullmatch(
+                    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", activation):
+                raise PilotError("Invalid staging bridge activation.")
+            try:
+                datetime.fromisoformat(activation)
+            except ValueError:
+                raise PilotError("Invalid staging bridge activation.") from None
+            receipt["activation"] = activation
+        receipts.append(receipt)
+    return receipts
+
+
 def status(profile):
     token = local_key(profile / KEY_FILE, create=False)
     conn = http.client.HTTPSConnection(HOST, timeout=12)
@@ -91,6 +119,10 @@ def status(profile):
         conn.close()
 
     counts = {name: data[name] for name in ("accepted_events", "unique_codes", "mock_successes")}
+    # Older Workers have no bridge ledger. Never report unknown counters as zero.
+    states = ("pending", "accepted", "duplicate", "rejected")
+    if any("bridge_" + state in data for state in states):
+        counts.update({"bridge_" + state: data.get("bridge_" + state) for state in states})
     if any(type(value) is not int or value < 0 for value in counts.values()):
         raise PilotError("Invalid staging totals.")
     if not isinstance(data["recent"], list) or len(data["recent"]) > 20:
@@ -99,6 +131,10 @@ def status(profile):
     for row in data["recent"]:
         fields = ("message_id", "original_message_id", "code", "published_at", "accepted_at", "completed_at")
         receipt = {key: row[key] for key in fields}
+        if "bridge_status" in row:
+            if row["bridge_status"] is not None and row["bridge_status"] not in states:
+                raise PilotError("Invalid staging bridge status.")
+            receipt["bridge_status"] = row["bridge_status"]
         if (any(not re.fullmatch(r"[1-9][0-9]{0,15}", str(receipt[k]))
                 for k in ("message_id", "original_message_id"))
                 or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", receipt["code"])
@@ -107,16 +143,10 @@ def status(profile):
                 or (receipt["completed_at"] is not None and type(receipt["completed_at"]) is not int)):
             raise PilotError("Invalid staging receipt.")
         recent.append(receipt)
-    pending = data["oldest_pending"]
-    if not isinstance(pending, list) or len(pending) > 20:
-        raise PilotError("Invalid pending receipt list.")
-    oldest = []
-    for item in pending:
-        if (not re.fullmatch(r"[1-9][0-9]{0,15}", item["original_message_id"])
-                or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", item["code"])):
-            raise PilotError("Invalid pending staging receipt.")
-        oldest.append({"original_message_id": item["original_message_id"], "code": item["code"]})
-    print(json.dumps({**counts, "recent": recent, "oldest_pending": oldest}))
+    report = {**counts, "recent": recent, "oldest_pending": pending_receipts(data["oldest_pending"])}
+    if "oldest_bridge_pending" in data:
+        report["oldest_bridge_pending"] = pending_receipts(data["oldest_bridge_pending"], bridge=True)
+    print(json.dumps(report))
 
 
 if __name__ == "__main__":

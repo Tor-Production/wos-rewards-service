@@ -21,6 +21,7 @@ import {
 import { loadRssSource, type RssSourceConfig } from "./discovery/rss";
 import { loadTelegramSource, type TelegramSourceConfig } from "./discovery/telegram";
 import { loadTdlibSource, type TdlibSourceConfig } from "./discovery/tdlib";
+import { isActiveBridge } from "./discovery/telegram-bridge";
 
 import { STATE_MAX_DIGITS } from "./limits";
 
@@ -324,6 +325,17 @@ export function loadConfig(raw: unknown): AppConfig {
     discordBotToken:
       discordDeliveryEnabled && typeof discordBotToken === "string" ? discordBotToken : null,
   };
+}
+
+// A disabled or mismatched private binding must not interrupt registrations or Discord.
+export function loadTelegramBridgeConfig(
+  raw: unknown,
+  after: unknown,
+  now: Date,
+): AppConfig | null {
+  if (!isActiveBridge(after, now) || asRecord(raw)?.TDLIB_BRIDGE_AFTER !== after) return null;
+  const config = loadConfig(raw);
+  return config.discordDeliveryEnabled && !config.codeDiscoveryEnabled ? config : null;
 }
 
 function isDeployableDiscordSnowflake(value: string): boolean {
