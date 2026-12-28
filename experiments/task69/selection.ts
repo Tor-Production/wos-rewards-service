@@ -44,6 +44,15 @@ function post(input: unknown, through: number) {
   return { messageId: message_id, code, published };
 }
 
+function associatedPost(source: ReturnType<typeof post>, operationId: unknown) {
+  requireMatch(
+    typeof operationId === "string" &&
+      /^[a-f0-9]{8}-[a-f0-9]{4}-8[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(operationId),
+  );
+  requireMatch(![...previous].some((old) => old.toLowerCase() === source.code.toLowerCase()));
+  return { ...source, operationId };
+}
+
 export function selectFirst(input: unknown, now: number) {
   const review = record(input);
   requireMatch(review.from === after && review.complete === true && review.originalValid === true);
@@ -55,33 +64,35 @@ export function selectFirst(input: unknown, now: number) {
   const rows = review.receipts.map((item: unknown) => {
     const row = record(item);
     const event = post(row, through);
+    requireMatch(row.event_id === `tdlib:${channel}:${event.messageId}`);
     requireMatch(!seen.has(event.messageId));
     seen.add(event.messageId);
-    return { ...event, status: row.status, operation: row.operation_id };
+    return {
+      ...event,
+      status: row.status,
+      operation: row.operation_id,
+      matched: row.matched_operation_id,
+    };
   });
   // Do not discard pending or duplicate receipts before checking chronological order.
   rows.sort((a, b) => a.published - b.published || Number(a.messageId) - Number(b.messageId));
   const first = rows.find((row) => !previous.has(row.code));
-  requireMatch(
-    first &&
-      first.status === "accepted" &&
-      typeof first.operation === "string" &&
-      first.operation.length > 0,
-  );
+  // The LEFT JOIN retains ambiguous earlier events, including those without a matching
+  // active Telegram gift and distribution operation. Never skip them to admit a later post.
+  requireMatch(first && first.status === "accepted" && first.operation === first.matched);
   requireMatch(
     first.messageId === source.messageId &&
       first.published === source.published &&
       first.code === source.code,
   );
-  requireMatch(![...previous].some((old) => old.toLowerCase() === source.code.toLowerCase()));
   // Reuse the listener freshness horizon. Never move on to a newer post if this one ages out.
   requireMatch(now - source.published < 48 * 60 * 60 * 1000);
-  return source;
+  return associatedPost(source, first.operation);
 }
 
 /** Validate stored metadata even when no fresh source review is available for submission. */
 export function lockedPost(input: unknown) {
-  const { messageId, published, code } = record(input);
+  const { messageId, published, code, operationId } = record(input);
   requireMatch(
     typeof published === "number" && Number.isSafeInteger(published) && published % 1000 === 0,
   );
@@ -94,6 +105,5 @@ export function lockedPost(input: unknown) {
     },
     Date.now(),
   );
-  requireMatch(![...previous].some((old) => old.toLowerCase() === result.code.toLowerCase()));
-  return result;
+  return associatedPost(result, operationId);
 }

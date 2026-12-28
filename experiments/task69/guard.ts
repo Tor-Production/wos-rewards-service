@@ -6,6 +6,15 @@ import { lockedPost, record, requireMatch, selectFirst } from "./selection.js";
 
 const reference = "wos-69";
 
+// Explicit opt-in prevents accidentally passing the default staging provider.
+// The transport must independently enforce these limits.
+export interface SingleSubmissionProvider extends WhiteoutProvider {
+  readonly scope: typeof reference;
+  readonly maxRequests: 1;
+  readonly automaticRetries: 0;
+  readonly redirect: "error";
+}
+
 // A partial file also closes this step. Never replace or truncate it on recovery.
 function createOnce(file: string, value: unknown) {
   const fd = openSync(file, "wx", 0o600);
@@ -77,7 +86,19 @@ export function oneShot(directory: string) {
     },
     // No network implementation is selected here. A permitted transport must also guarantee
     // one physical submission per invocation. This boundary never retries or follows up.
-    async submit(evidence: unknown, provider: WhiteoutProvider, clock: () => number = Date.now) {
+    async submit(
+      evidence: unknown,
+      provider: SingleSubmissionProvider,
+      clock: () => number = Date.now,
+    ) {
+      const redeem = provider.redeem;
+      requireMatch(
+        provider.scope === reference &&
+          provider.maxRequests === 1 &&
+          provider.automaticRetries === 0 &&
+          provider.redirect === "error" &&
+          typeof redeem === "function",
+      );
       const approved = check(evidence, clock());
       createOnce(path("attempt"), {
         reference,
@@ -92,13 +113,21 @@ export function oneShot(directory: string) {
         requireMatch(readText(path("candidate")) === JSON.stringify(approved));
         const { player, post } = approved;
         requireMatch(!stopped());
-        const result = await provider.redeem(
+        const result = await redeem.call(
+          provider,
           player,
           post.code,
           "redeem:v1:" + player.playerId + ":" + post.code,
         );
-        if (result.outcome === "success" || result.outcome === "already_redeemed")
-          outcome = result.outcome;
+        if (result.outcome === "success" || result.outcome === "already_redeemed") {
+          const receipt = result.providerReceipt;
+          if (
+            receipt === undefined ||
+            (typeof receipt === "string" && !receipt.startsWith("mock-receipt:"))
+          ) {
+            outcome = result.outcome;
+          }
+        }
       } catch {
         // A lost response, crash or unexpected provider error must never release the claim.
       }

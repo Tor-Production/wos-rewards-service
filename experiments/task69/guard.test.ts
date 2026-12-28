@@ -5,7 +5,8 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import type { WhiteoutProvider } from "../../src/domain/whiteout-provider.js";
 import { ExperimentalWhiteoutProvider, REFERENCE, type WireRequest } from "../task12/probe.js";
-import { oneShot } from "./guard.js";
+import { deterministicUuid } from "../../src/ingest/identity.js";
+import { oneShot, type SingleSubmissionProvider } from "./guard.js";
 import { after, channel, selectFirst } from "./selection.js";
 
 const owner = {
@@ -20,7 +21,18 @@ const now = Date.parse(published) + 60_000;
 const clock = () => now;
 const first = { chat_id: channel, message_id: "9", published_at: published, code: "Mixed_69" };
 const second = { ...first, message_id: "10", code: "SECOND" };
-const receipt = (event: typeof first) => ({ ...event, status: "accepted", operation_id: "local" });
+const firstOperation = await deterministicUuid("distribution:" + first.code);
+const secondOperation = await deterministicUuid("distribution:" + second.code);
+const receipt = (event: typeof first) => {
+  const operation = event.code === first.code ? firstOperation : secondOperation;
+  return {
+    ...event,
+    status: "accepted",
+    event_id: `tdlib:${event.chat_id}:${event.message_id}`,
+    operation_id: operation,
+    matched_operation_id: operation,
+  };
+};
 function review() {
   return {
     from: after,
@@ -34,16 +46,21 @@ function review() {
 let dir: string;
 const file = (name: string) => join(dir, name + ".json");
 const write = (name: string, value: unknown) => writeFileSync(file(name), JSON.stringify(value));
+const policy = { scope: "wos-69", maxRequests: 1, automaticRetries: 0, redirect: "error" } as const;
 const provider = () => ({
+  ...policy,
   redeem: vi.fn<WhiteoutProvider["redeem"]>().mockResolvedValue({ outcome: "success" }),
 });
-beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), "wos-69-test-"));
-  write("owner", owner);
+function writeOwner(value: typeof owner) {
+  write("owner", value);
   writeFileSync(
     join(dir, "owner.sha256"),
-    createHash("sha256").update(JSON.stringify(owner)).digest("hex"),
+    createHash("sha256").update(JSON.stringify(value)).digest("hex"),
   );
+}
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "wos-69-test-"));
+  writeOwner(owner);
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -96,6 +113,7 @@ it("uses publication order, then numeric raw ID, even when delivery order differ
     messageId: "9",
     code: "Mixed_69",
     published: Date.parse(published),
+    operationId: firstOperation,
   });
 });
 it("ignores only known historical repeats in front of the independently confirmed first post", () => {
@@ -130,6 +148,20 @@ it.each([
     { receipts: [{ ...receipt(first), status: "duplicate_code" }, receipt(second)] },
   ],
   ["missing operation", { receipts: [{ ...receipt(first), operation_id: null }] }],
+  ["missing event identity", { receipts: [{ ...receipt(first), event_id: undefined }] }],
+  [
+    "wrong message identity",
+    { receipts: [{ ...receipt(first), event_id: receipt(second).event_id }] },
+  ],
+  [
+    "no provenance for earlier post",
+    { receipts: [{ ...receipt(first), matched_operation_id: null }, receipt(second)] },
+  ],
+  ["another operation", { receipts: [{ ...receipt(first), operation_id: secondOperation }] }],
+  [
+    "blank operation IDs",
+    { receipts: [{ ...receipt(first), operation_id: " ", matched_operation_id: " " }] },
+  ],
   ["same ID twice", { receipts: [receipt(first), receipt(first)] }],
   ["unrelated channel", { receipts: [receipt({ ...first, chat_id: "-1001" })] }],
   ["unsafe ID", { receipts: [receipt({ ...first, message_id: "9007199254740992" })] }],
@@ -162,18 +194,54 @@ it("requires a durable selection, binds the owner and rejects a different first 
   const another = { ...review(), first: second, receipts: [receipt(second)] };
   expect(() => oneShot(dir).select(another, now)).toThrow();
   await expect(guard.submit(another, service, clock)).rejects.toThrow();
+  const changedOperation = {
+    ...review(),
+    receipts: [
+      { ...receipt(first), operation_id: secondOperation, matched_operation_id: secondOperation },
+    ],
+  };
+  await expect(guard.submit(changedOperation, service, clock)).rejects.toThrow();
   for (const change of [
     { playerId: "777" },
     { state: "222" },
     { automaticRetries: 1 },
     { maxSubmissions: 2 },
   ]) {
-    write("owner", { ...owner, ...change });
+    // Keep the checksum valid so these assertions exercise the actual policy and target.
+    writeOwner({ ...owner, ...change });
     await expect(guard.submit(review(), service, clock)).rejects.toThrow();
   }
   expect(service.redeem).not.toHaveBeenCalled();
   expect(existsSync(file("attempt"))).toBe(false);
 });
+it.each([
+  {},
+  { ...policy, scope: "another" },
+  { ...policy, maxRequests: 2 },
+  { ...policy, automaticRetries: 1 },
+  { ...policy, redirect: "follow" },
+])("rejects an unscoped or unsafe provider before consuming the budget %j", async (options) => {
+  const guard = oneShot(dir);
+  guard.select(review(), now);
+  const service = { ...options, redeem: vi.fn<WhiteoutProvider["redeem"]>() };
+  // @ts-expect-error Exercise the same boundary for untyped JavaScript callers.
+  await expect(guard.submit(review(), service, clock)).rejects.toThrow();
+  expect(service.redeem).not.toHaveBeenCalled();
+  expect(existsSync(file("attempt"))).toBe(false);
+});
+it.each(["success", "already_redeemed"] as const)(
+  "never records a wrapped mock %s as an in-game result",
+  async (outcome) => {
+    const guard = oneShot(dir),
+      service = provider();
+    guard.select(review(), now);
+    service.redeem.mockResolvedValueOnce({ outcome, providerReceipt: "mock-receipt:synthetic" });
+    await expect(guard.submit(review(), service, clock)).resolves.toBe("verification_required");
+    expect(JSON.parse(readFileSync(file("result"), "utf8")).outcome).toBe("verification_required");
+    await expect(guard.submit(review(), service, clock)).rejects.toThrow();
+    expect(service.redeem).toHaveBeenCalledOnce();
+  },
+);
 it.each(["attempt", "stop", "result", "candidate"])(
   "fails closed on a pre-existing or torn %s file",
   async (name) => {
@@ -278,7 +346,8 @@ it.each([
       { now: clock, enabled: () => true, consume: claim, sign: () => "b".repeat(32), transport },
       true,
     );
-    const adapter: WhiteoutProvider = {
+    const adapter: SingleSubmissionProvider = {
+      ...policy,
       redeem: (player, code) => probe.redeem(player, code, REFERENCE),
     };
     expect(await guard.submit(review(), adapter, clock)).toBe(expected);

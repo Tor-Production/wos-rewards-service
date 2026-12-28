@@ -30,19 +30,26 @@ to recover from an uncertain attempt. Do not reuse Task 12 files.
    prefiltering on status can hide an earlier post.
 
 ```sql
-SELECT chat_id, message_id, code, published_at, status, operation_id
-FROM tdlib_code_events
-WHERE chat_id = '-1002321668147'
-  AND julianday(published_at) > julianday('2026-12-27T22:20:34Z')
-  AND julianday(published_at) <= julianday(?1)
-ORDER BY julianday(published_at), CAST(message_id AS INTEGER)
+SELECT t.chat_id, t.message_id, t.code, t.published_at, t.status, t.event_id, t.operation_id, o.operation_id AS matched_operation_id
+FROM tdlib_code_events t
+LEFT JOIN gift_codes g ON g.code = t.code AND g.source = 'tdlib-staging'
+  AND g.first_seen_event_id = t.event_id AND g.status = 'active'
+LEFT JOIN operations o ON o.operation_id = t.operation_id AND o.trigger_ref = g.code
+  AND o.type = 'code_distribution_run' AND o.trigger_kind = 'discovered_code'
+WHERE t.chat_id = '-1002321668147'
+  AND julianday(t.published_at) > julianday('2026-12-27T22:20:34Z')
+  AND julianday(t.published_at) <= julianday(?1)
+ORDER BY julianday(t.published_at), CAST(t.message_id AS INTEGER)
 ```
 
 3. Only after matching the source to its raw TDLib identity, prepare local `review.json`.
    Use `from` and `through` as UTC seconds with Z. Set `complete` and `originalValid` to true
    only after verifying both facts. `first` holds the channel's `chat_id`, raw TDLib
    `message_id` as a decimal string, `published_at` and `code`. A public permalink suffix
-   is not the raw ID. `receipts` contains the full query result array. Keep raw messages,
+   is not the raw ID. `receipts` contains the full query result array. Preserve rows with
+   null matches. Selection checks the event identity and requires the first new receipt
+   to match an active Telegram gift and its distribution. The locked operation ID must
+   still match on a fresh review. Keep raw messages,
    credentials and player identifiers out of the review. The tool trusts the reviewer's
    completeness and originality checks. A D1 receipt alone cannot establish those facts.
 4. Run `node dist/task69/experiments/task69/driver.js --select` after the build. Selection
@@ -55,7 +62,12 @@ ORDER BY julianday(published_at), CAST(message_id AS INTEGER)
 
 ## Single-use accounting
 
-The testable guard requires the same candidate and account on a fresh check. It exclusively
+The guard requires an explicit one-request provider for this scope, with retries and
+redirects disabled. The default staging provider cannot consume the claim. A returned
+`mock-receipt:` requires verification even if an adapter reports success. These checks
+prevent accidental misconfiguration. They do not authenticate a provider.
+
+The guard requires the same candidate and account on a fresh check. It exclusively
 creates and flushes `attempt.json` before one provider invocation. Even an empty marker
 consumes the local budget. A timeout, thrown error, rejected result or missing evidence can
 never trigger another invocation. A retryable result requires verification. There is no
