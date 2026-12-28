@@ -51,3 +51,31 @@ Both scopes are now consumed. The replay returned HTTP 200, RECEIVED/40008 (alre
 The fixed headers and form order match the inspected user-supplied Postman collection;
 there is no header rotation or challenge handling. Prior live evidence pins the original
 header shape and must not be rewritten to describe the updated request.
+
+## Local one-player rehearsal
+
+Run `npm run test:worker -- test/redemption-rehearsal.test.ts` from the repository root.
+The Workers test imports the existing probe with an in-memory transport, a dummy signature and
+synthetic inputs. It never loads the live driver or reads a private authorization file. The
+historical [Postman confirmation and follow-up](../../docs/whiteout-provider-decision.md#17-task-15-consolidated-observed-contract-and-evidence-matrix--2026-09-18)
+supply the two positive response examples. The HTTP status for the Postman body is simulated.
+
+Each scenario starts with two fresh local D1 databases. The first records a mock Telegram
+distribution for two synthetic players. The second runs a single-player distribution. The
+consumer rejects altered payloads and stale queue attempts. A valid job for another player,
+a change in code casing, or a state change after fanout reaches the probe's scope check and
+stops before the attempt marker or transport. The consumer conservatively holds the exception
+for verification. A fresh provider receives duplicate deliveries so its in-memory state cannot
+hide a replay. The tests check calls directly as well as the stored results.
+
+| Simulated response                                           | Expected local result                               |
+| ------------------------------------------------------------ | --------------------------------------------------- |
+| SUCCESS / 20000                                              | Success, with no receipt copied from the simulation |
+| RECEIVED / 40008                                             | Already redeemed, stored with its own status        |
+| Lost response, HTTP 403 or 429, contradictory success fields | Held for verification, with no automatic retry      |
+| Explicitly retryable mock failure at the one-call limit      | Retry budget exhausted                              |
+
+The test does not connect either database to a remote Worker, send a Discord message or redeem
+a gift. A local grant limit cannot establish upstream replay safety or bound all network requests.
+The original experiment remains disabled. The [provider requirements](../../docs/whiteout-provider-decision.md#4-required-authorization-and-evidence-before-adding-a-real-provider)
+still apply to service integration.
