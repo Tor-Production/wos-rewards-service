@@ -8,6 +8,7 @@ import { ExperimentalWhiteoutProvider, REFERENCE, type WireRequest } from "../ta
 import { deterministicUuid } from "../../src/ingest/identity.js";
 import { oneShot, type SingleSubmissionProvider } from "./guard.js";
 import { after, channel, selectFirst } from "./selection.js";
+import { supervisedForm } from "./form.js";
 
 const owner = {
   reference: "wos-69",
@@ -63,6 +64,42 @@ beforeEach(() => {
   writeOwner(owner);
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+it.each([
+  ["form_success", "success"],
+  ["form_already_redeemed", "already_redeemed"],
+  ["success", "verification_required"],
+  ["unknown", "verification_required"],
+  ["", "verification_required"],
+  ["timeout", "verification_required"],
+])(
+  "records one supervised form observation %j after the durable claim",
+  async (value, expected) => {
+    const guard = oneShot(dir);
+    guard.select(review(), now);
+    const observe = vi.fn(async () => {
+      if (value === "timeout") throw new Error("timeout");
+      return value;
+    });
+    const form = supervisedForm(observe);
+    await expect(guard.submit(review(), form, clock)).resolves.toBe(expected);
+    expect(guard.status()).toBe("closed");
+    expect(JSON.parse(readFileSync(file("result"), "utf8")).outcome).toBe(expected);
+    await expect(oneShot(dir).submit(review(), form, clock)).rejects.toThrow();
+    expect(observe).toHaveBeenCalledOnce();
+  },
+);
+
+it("claims before the form prompt and never prompts on stale evidence", async () => {
+  const guard = oneShot(dir);
+  guard.select(review(), now);
+  const observe = vi.fn(async () => (existsSync(file("attempt")) ? "form_success" : "unknown"));
+  const form = supervisedForm(observe);
+  await expect(guard.submit(review(), form, () => now + 300_000)).rejects.toThrow();
+  expect(observe).not.toHaveBeenCalled();
+  await expect(guard.submit(review(), form, clock)).resolves.toBe("success");
+  expect(observe).toHaveBeenCalledOnce();
+});
 
 it("detects private account changes before selection", () => {
   write("owner", { ...owner, playerId: "777" });

@@ -55,7 +55,7 @@ same sequence.
 | [adr/0001-discord-event-ingestion.md](adr/0001-discord-event-ingestion.md) | Proposed ingestion-topology decision, the deferred Gateway spike, and its pass thresholds. |
 | [whiteout-provider-decision.md](whiteout-provider-decision.md) | Provider authorization and evidence, mock/error contracts, real-provider acceptance gates, Task 10 research, Task 13 qualification, and Task 12’s dated exception/evidence. Use the targeted routing below instead of loading it wholesale. |
 | [../experiments/task12/README.md](../experiments/task12/README.md) | Offline-default Task 12 harness behavior, consumed budgets, disabled-state evidence boundaries, and the [local one-player rehearsal](../experiments/task12/README.md#local-one-player-rehearsal) using separate test ledgers. Do not inspect private local records for ordinary work. |
-| [One-shot preparation for #69](../experiments/task69/README.md) | Private target, first-post selection, local attempt accounting and the [separate scope](whiteout-provider-decision.md#19-one-new-telegram-code-for-a-separate-account-69). No live provider is selected. |
+| [One-shot preparation for #69](../experiments/task69/README.md) | Private target, first-post selection and single-use accounting for the [supervised form submission](whiteout-provider-decision.md#one-supervised-gift-code-center-submission). No game API client or runtime provider is enabled. |
 
 Each subject has one owner. The overview and this router summarize and link; they do not replace a
 normative rule. Historical evidence stays in its owning document and is loaded only when the task

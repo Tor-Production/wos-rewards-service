@@ -7,7 +7,7 @@ dummy signature and in-memory responses for success, already claimed and contrad
 results. No private Task 12 driver state is involved. Run `npm run one-shot:status` on the
 designated Windows host to check local state. The CLI can check status and lock reviewed
 metadata. Neither command contacts the game, signs a request, starts a listener or edits staging.
-There is no live CLI switch or provider selected by this experiment. A successful rehearsal
+The separate supervised form recorder consumes a real local claim. A successful rehearsal
 cannot establish whether an actual game request would be accepted.
 
 ## Private state
@@ -56,9 +56,25 @@ ORDER BY julianday(t.published_at), CAST(t.message_id AS INTEGER)
    requires evidence less than five minutes old and a post within the TDLib 48-hour intake
    window. These are local safety limits. Refresh stale evidence over the same interval
    start. Never skip a disputed, expired or previously locked first candidate.
-5. The CLI stops here. The existing cloud watch is read-only. A permitted single-request
-   method through `WhiteoutProvider` is still required for an actual submission. Do not
-   point the staging consumer at the private target.
+5. Selection stops here. The existing cloud watch is read-only. Do not point the staging
+   consumer at the private target.
+
+## Supervised submission for the locked pair only
+
+1. Follow [the one approved scope](../../docs/whiteout-provider-decision.md#one-supervised-gift-code-center-submission).
+   Check the private candidate against the exact approved values. Refresh the original
+   review interval and repeat selection for that same candidate. Stop on any discrepancy.
+2. Check the [official form](https://wos-giftcode.centurygame.com/) and prepare Player ID,
+   State and Gift Code. Verify all three before confirming. Do not send on a challenge or
+   any unexpected prerequisite. No direct API, request replay or login is in scope.
+3. Only for that one actual attempt, run
+   `node dist/task69/experiments/task69/driver.js --record-form` in an interactive terminal.
+   This consumes the claim. Only after the claim prompt appears, confirm the verified form
+   once while the prompt is active. If interrupted, stop. Never repeat a click.
+4. Within two minutes enter only `form_success` or `form_already_redeemed` for that exact
+   unambiguous page result. Otherwise enter `unknown`. The recorder stores no page text
+   and performs no network requests. The website controls its internal handling.
+   A timeout or missing result leaves the attempt consumed. Verify mail independently.
 
 ## Single-use accounting
 
@@ -77,5 +93,5 @@ An existing `stop.json` prevents new claims. A stop after dispatch cannot cancel
 request. Keep the marker and sanitized `result.json` if available. Report an unknown outcome
 when evidence is absent, and distinguish an already claimed code from a new application.
 Request in-game confirmation separately. The local guard cannot prevent retries inside an
-external provider, another machine or independent actions by a player. Before any use,
-verify the permitted transport allows one physical submission with no redirects or retries.
+external provider, another machine or independent actions by a player. Any future direct
+transport must independently guarantee one physical submission with no redirects or retries.

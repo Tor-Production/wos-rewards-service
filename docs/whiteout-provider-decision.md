@@ -1366,4 +1366,23 @@ the observed contract and its limitations. This consent does not renew either hi
 driver, establish operator permission for the service, or change §§4, 5, 8 or 13. No new
 network adapter or runtime provider is enabled. An actual submission still requires the
 specific post and a permitted single-request method through `WhiteoutProvider`. No live
-result has been recorded for this scope.
+result had been recorded at the time of PR #70.
+
+### One supervised Gift Code Center submission
+
+On 2026-12-28 UTC, after the first qualifying post was locked, the maintainer explicitly
+requested one real attempt for that exact code, player and state with zero automatic retries.
+The private reference remains `wos-69`. The selected method is the publisher's
+[Gift Code Center](https://wos-giftcode.centurygame.com/) in a supervised browser session.
+Its visible form accepts the same three inputs as the earlier successful observation.
+Use the supplied values exactly. No user login, state discovery, service credentials, private
+API, copied request, signing material or historical driver is part of this method.
+
+The local `WhiteoutProvider` handoff records one supervised action. Check the selected
+pair and fresh evidence, verify the three form fields, and consume the exclusive claim
+before confirming once. The local process performs no network I/O. The single-action limit
+applies to our submission. The site's internal request handling is outside our control.
+Do not repeat, follow up, handle a challenge or use another channel on failure. A challenge,
+unexpected response or lost result requires verification. Record only a distinct visible
+success or already-redeemed message as such. Mail confirmation remains separate.
+This authorizes no API implementation, unattended delivery, registration or service changes.
