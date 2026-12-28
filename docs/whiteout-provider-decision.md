@@ -1364,9 +1364,8 @@ boundary without sending requests. An inconclusive result consumes the same budg
 The owner selected the historical experiment as the technical reference. §§16–17 document
 the observed contract and its limitations. This consent does not renew either historical
 driver, establish operator permission for the service, or change §§4, 5, 8 or 13. No new
-network adapter or runtime provider is enabled. An actual submission still requires the
-specific post and a permitted single-request method through `WhiteoutProvider`. No live
-result had been recorded at the time of PR #70.
+network adapter or runtime provider is enabled. At the time of PR #70, an actual submission
+still required the specific post and a permitted method through `WhiteoutProvider`.
 
 ### One supervised Gift Code Center submission
 
@@ -1386,3 +1385,12 @@ Do not repeat, follow up, handle a challenge or use another channel on failure. 
 unexpected response or lost result requires verification. Record only a distinct visible
 success or already-redeemed message as such. Mail confirmation remains separate.
 This authorizes no API implementation, unattended delivery, registration or service changes.
+
+**Closed on 2026-12-28 UTC.** The original Telegram announcement and D1 distribution
+were rechecked through 23:03:05 UTC. The exclusive local claim was flushed at 23:03:35 UTC.
+The operator confirmed the verified form once. The site reported “Claim limit reached,
+unable to claim.” The message did not identify the limit or establish prior redemption.
+The local outcome was recorded as `verification_required` at 23:04:15 UTC. In-game mail
+has not been independently confirmed. One of one attempts was used. There was no retry,
+lookup or second submission. The terminal handoff was retired after the attempt. The
+private claim remains closed. Neither a later post nor a new worktree renews this scope.

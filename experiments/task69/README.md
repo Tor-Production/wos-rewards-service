@@ -1,4 +1,4 @@
-# One-time gift code preparation (#69)
+# One-time gift code experiment (#69)
 
 [Scope and limits](../../docs/whiteout-provider-decision.md#19-one-new-telegram-code-for-a-separate-account-69)
 
@@ -7,7 +7,7 @@ dummy signature and in-memory responses for success, already claimed and contrad
 results. No private Task 12 driver state is involved. Run `npm run one-shot:status` on the
 designated Windows host to check local state. The CLI can check status and lock reviewed
 metadata. Neither command contacts the game, signs a request, starts a listener or edits staging.
-The separate supervised form recorder consumes a real local claim. A successful rehearsal
+The single supervised attempt is consumed and the recorder has been retired. A rehearsal
 cannot establish whether an actual game request would be accepted.
 
 ## Private state
@@ -19,7 +19,7 @@ accidental edits before candidate selection. They do not authenticate a person w
 to both files. Never copy the directory to another machine, reset it or use a new directory
 to recover from an uncertain attempt. Do not reuse Task 12 files.
 
-## Select the first post
+## Selection procedure used for the first post
 
 1. Review the complete channel history from the approval check, 2026-12-27T22:20:34Z, through
    a fresh UTC second. Find the earliest distinct original `New Gift Code` with `Status: VALID`.
@@ -59,22 +59,15 @@ ORDER BY julianday(t.published_at), CAST(t.message_id AS INTEGER)
 5. Selection stops here. The existing cloud watch is read-only. Do not point the staging
    consumer at the private target.
 
-## Supervised submission for the locked pair only
+## Supervised submission completed
 
-1. Follow [the one approved scope](../../docs/whiteout-provider-decision.md#one-supervised-gift-code-center-submission).
-   Check the private candidate against the exact approved values. Refresh the original
-   review interval and repeat selection for that same candidate. Stop on any discrepancy.
-2. Check the [official form](https://wos-giftcode.centurygame.com/) and prepare Player ID,
-   State and Gift Code. Verify all three before confirming. Do not send on a challenge or
-   any unexpected prerequisite. No direct API, request replay or login is in scope.
-3. Only for that one actual attempt, run
-   `node dist/task69/experiments/task69/driver.js --record-form` in an interactive terminal.
-   This consumes the claim. Only after the claim prompt appears, confirm the verified form
-   once while the prompt is active. If interrupted, stop. Never repeat a click.
-4. Within two minutes enter only `form_success` or `form_already_redeemed` for that exact
-   unambiguous page result. Otherwise enter `unknown`. The recorder stores no page text
-   and performs no network requests. The website controls its internal handling.
-   A timeout or missing result leaves the attempt consumed. Verify mail independently.
+The [single approved attempt](../../docs/whiteout-provider-decision.md#one-supervised-gift-code-center-submission)
+used the visible Gift Code Center form after the private selection was rechecked. The
+exclusive claim preceded confirmation. The site reported a claim limit. The recorder
+stored `verification_required` and the local status is `closed`. Do not reset or repeat.
+The CLI has no form submission or recording mode. Only the offline tests exercise the
+observation mapping in `form.ts`. A reported limit cannot establish which quota was hit,
+whether this player received mail, or whether a retry would be safe.
 
 ## Single-use accounting
 

@@ -70,6 +70,7 @@ it.each([
   ["form_already_redeemed", "already_redeemed"],
   ["success", "verification_required"],
   ["unknown", "verification_required"],
+  ["Claim limit reached, unable to claim.", "verification_required"],
   ["", "verification_required"],
   ["timeout", "verification_required"],
 ])(
