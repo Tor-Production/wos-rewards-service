@@ -1344,3 +1344,26 @@ Smallest maintainer options:
 3. If the maintainer wants to reconsider the authorization requirement, request a separate
    explicit policy decision. This record neither proposes replacement wording nor adopts
    a policy change; implementation remains blocked until any decision is explicitly recorded.
+
+## 19. One new Telegram code for a separate account (#69)
+
+On 2026-12-27 the maintainer explicitly approved **one** real submission of the next new
+`@wosrewards` gift code on one of their own accounts, with zero automatic retries. On
+2026-12-28 the maintainer selected the exact player and state privately, solely for #69,
+after a read-only check established that the staging registration belonged to a different
+fixture. Private reference `wos-69` is independent of staging and of both spent §16 budgets.
+No registration, other player, older code, lookup, repeat check or service activation is in scope.
+
+The selection baseline is the 2026-12-27T22:20:34Z approval check. Match the first distinct
+original VALID announcement after it against the public channel history and the main staging
+TDLib receipt. If order or identity is uncertain, stop. A later code cannot replace the first.
+The [local preparation](../experiments/task69/README.md) fixes the target outside Git and
+reserves a single durable attempt before provider invocation. Test fixtures exercise this
+boundary without sending requests. An inconclusive result consumes the same budget as success.
+
+The owner selected the historical experiment as the technical reference. §§16–17 document
+the observed contract and its limitations. This consent does not renew either historical
+driver, establish operator permission for the service, or change §§4, 5, 8 or 13. No new
+network adapter or runtime provider is enabled. An actual submission still requires the
+specific post and a permitted single-request method through `WhiteoutProvider`. No live
+result has been recorded for this scope.
