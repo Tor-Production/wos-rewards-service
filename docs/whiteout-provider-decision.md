@@ -1364,6 +1364,33 @@ boundary without sending requests. An inconclusive result consumes the same budg
 The owner selected the historical experiment as the technical reference. §§16–17 document
 the observed contract and its limitations. This consent does not renew either historical
 driver, establish operator permission for the service, or change §§4, 5, 8 or 13. No new
-network adapter or runtime provider is enabled. An actual submission still requires the
-specific post and a permitted single-request method through `WhiteoutProvider`. No live
-result has been recorded for this scope.
+network adapter or runtime provider is enabled. At the time of PR #70, an actual submission
+still required the specific post and a permitted method through `WhiteoutProvider`.
+
+### One supervised Gift Code Center submission
+
+On 2026-12-28 UTC, after the first qualifying post was locked, the maintainer explicitly
+requested one real attempt for that exact code, player and state with zero automatic retries.
+The private reference remains `wos-69`. The selected method is the publisher's
+[Gift Code Center](https://wos-giftcode.centurygame.com/) in a supervised browser session.
+Its visible form accepts the same three inputs as the earlier successful observation.
+Use the supplied values exactly. No user login, state discovery, service credentials, private
+API, copied request, signing material or historical driver is part of this method.
+
+The operator checked the three visible fields against the locked pair and renewed evidence.
+The local `WhiteoutProvider` handoff consumed the exclusive claim before confirmation
+and recorded the operator's observation. It had no access to the browser fields or network.
+The limit covered one confirmation. The site's internal request count was not observable.
+The scope excluded retries, follow-up lookups, handling challenges and fallback channels.
+Only an explicit success or already-redeemed message qualified for a positive result.
+All other results required verification. In-game mail confirmation remains separate.
+This authorizes no API implementation, unattended delivery, registration or service changes.
+
+**Closed on 2026-12-28 UTC.** The original Telegram announcement and D1 distribution
+were rechecked through 23:03:05 UTC. The exclusive local claim was flushed at 23:03:35 UTC.
+The operator confirmed the verified form once. The site reported “Claim limit reached,
+unable to claim.” The message did not identify the limit or establish prior redemption.
+The local outcome was recorded as `verification_required` at 23:04:15 UTC. In-game mail
+has not been independently confirmed. One of one attempts was used. There was no retry,
+lookup or second submission. The terminal handoff was retired after the attempt. The
+private claim remains closed. Neither a later post nor a new worktree renews this scope.

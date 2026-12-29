@@ -1,4 +1,4 @@
-# One-time gift code preparation (#69)
+# One-time gift code experiment (#69)
 
 [Scope and limits](../../docs/whiteout-provider-decision.md#19-one-new-telegram-code-for-a-separate-account-69)
 
@@ -7,7 +7,7 @@ dummy signature and in-memory responses for success, already claimed and contrad
 results. No private Task 12 driver state is involved. Run `npm run one-shot:status` on the
 designated Windows host to check local state. The CLI can check status and lock reviewed
 metadata. Neither command contacts the game, signs a request, starts a listener or edits staging.
-There is no live CLI switch or provider selected by this experiment. A successful rehearsal
+The single supervised attempt is consumed and the recorder has been retired. A rehearsal
 cannot establish whether an actual game request would be accepted.
 
 ## Private state
@@ -19,7 +19,7 @@ accidental edits before candidate selection. They do not authenticate a person w
 to both files. Never copy the directory to another machine, reset it or use a new directory
 to recover from an uncertain attempt. Do not reuse Task 12 files.
 
-## Select the first post
+## Selection procedure used for the first post
 
 1. Review the complete channel history from the approval check, 2026-12-27T22:20:34Z, through
    a fresh UTC second. Find the earliest distinct original `New Gift Code` with `Status: VALID`.
@@ -56,9 +56,18 @@ ORDER BY julianday(t.published_at), CAST(t.message_id AS INTEGER)
    requires evidence less than five minutes old and a post within the TDLib 48-hour intake
    window. These are local safety limits. Refresh stale evidence over the same interval
    start. Never skip a disputed, expired or previously locked first candidate.
-5. The CLI stops here. The existing cloud watch is read-only. A permitted single-request
-   method through `WhiteoutProvider` is still required for an actual submission. Do not
-   point the staging consumer at the private target.
+5. The read-only cloud watch stopped after identifying the original post. The claim for
+   this scope is closed. Do not point the staging consumer at the private target.
+
+## Supervised submission completed
+
+The [single approved attempt](../../docs/whiteout-provider-decision.md#one-supervised-gift-code-center-submission)
+used the visible Gift Code Center form after the private selection was rechecked. The
+exclusive claim preceded confirmation. The site reported a claim limit. The recorder
+stored `verification_required` and the local status is `closed`. Do not reset or repeat.
+The CLI has no form submission or recording mode. Only the offline tests exercise the
+observation mapping in `form.ts`. A reported limit cannot establish which quota was hit,
+whether this player received mail, or whether a retry would be safe.
 
 ## Single-use accounting
 
@@ -77,5 +86,5 @@ An existing `stop.json` prevents new claims. A stop after dispatch cannot cancel
 request. Keep the marker and sanitized `result.json` if available. Report an unknown outcome
 when evidence is absent, and distinguish an already claimed code from a new application.
 Request in-game confirmation separately. The local guard cannot prevent retries inside an
-external provider, another machine or independent actions by a player. Before any use,
-verify the permitted transport allows one physical submission with no redirects or retries.
+external provider, another machine or independent actions by a player. Any future direct
+transport must independently guarantee one physical submission with no redirects or retries.
