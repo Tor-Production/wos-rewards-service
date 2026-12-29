@@ -81,6 +81,7 @@ npm test
 | `npm run cf-typegen`     | Regenerate committed Worker types after a Wrangler configuration change.                                                                           |
 | `npm run typecheck`      | Verify generated Worker types and strict Worker, test, and companion TypeScript.                                                                   |
 | `npm run test:worker`    | Run the Worker test suite.                                                                                                                         |
+| `npm run test:rehearsal` | Exercise [simulated gift responses and Discord reports](experiments/task12/README.md#local-one-player-rehearsal) in local Workers and D1.          |
 | `npm run test:companion` | Run the companion test suite.                                                                                                                      |
 | `npm run test:mvp`       | Run the focused staging-MVP Worker tests and companion suite.                                                                                      |
 | `npm run test:probe`     | Build and test the isolated Task 12 harness offline; it sends no live request.                                                                     |
