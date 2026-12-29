@@ -1345,6 +1345,23 @@ Smallest maintainer options:
    explicit policy decision. This record neither proposes replacement wording nor adopts
    a policy change; implementation remains blocked until any decision is explicitly recorded.
 
+## Next gift after WOS2027 (#72)
+
+On 2026-12-29 the maintainer requested preparation for one real attempt on one privately
+specified account and State with no automatic retries. Only the first distinct original VALID
+gift from `@wosrewards` strictly after 2026-12-29T16:00:13Z qualifies. The maintainer
+confirmed that WOS2027 is staging-only. Neither post 497 nor its quote 498 is eligible.
+Scope `wos-72` is independent of the spent #69 claim and both historical Task 12 budgets.
+
+The [local procedure](../experiments/task72/README.md) checks the locked target against
+fresh source and D1 evidence. Preparation and alerts do not submit anything. Only an
+explicitly authorized operator may confirm the three verified fields once at the official
+[Gift Code Center](https://wos-giftcode.centurygame.com/), after the local `WhiteoutProvider`
+handoff reserves this claim. No game API, login, lookup, challenge handling, second code,
+other player, deployment or service enablement is included. The browser is separate from
+the recorder. One confirmation is the limit on our actions. Internal network behavior of
+the site is not observable here. No lost, uncertain or rejected result allows another try.
+
 ## 19. One new Telegram code for a separate account (#69)
 
 On 2026-12-27 the maintainer explicitly approved **one** real submission of the next new

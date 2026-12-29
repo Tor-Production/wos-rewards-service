@@ -1,6 +1,8 @@
 // Only sanitized metadata crosses this boundary. Source review must be independent of D1.
 export const channel = "-1002321668147";
 export const after = "2026-12-27T22:20:34Z";
+export const after72 = "2026-12-29T16:00:13Z";
+export type Scope = "wos-69" | "wos-72";
 const previous = new Set([
   "MOLLY122",
   "HelloDecember",
@@ -11,6 +13,12 @@ const previous = new Set([
   "Winter26",
   "HappyXmas26",
 ]);
+const previous72 = new Set([...previous, "43G36Yn4e", "WOS2027"]);
+
+function interval(scope: Scope) {
+  requireMatch(scope === "wos-69" || scope === "wos-72");
+  return scope === "wos-69" ? { after, previous } : { after: after72, previous: previous72 };
+}
 
 export function requireMatch(condition: unknown): asserts condition {
   if (!condition) throw new Error("one_shot_blocked");
@@ -30,7 +38,7 @@ function timestamp(value: unknown): number {
   return time;
 }
 
-function post(input: unknown, through: number) {
+function post(input: unknown, through: number, start: string) {
   const { chat_id, message_id, code, published_at } = record(input);
   requireMatch(chat_id === channel);
   requireMatch(
@@ -40,11 +48,15 @@ function post(input: unknown, through: number) {
   );
   requireMatch(typeof code === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(code));
   const published = timestamp(published_at);
-  requireMatch(published > Date.parse(after) && published <= through);
+  requireMatch(published > Date.parse(start) && published <= through);
   return { messageId: message_id, code, published };
 }
 
-function associatedPost(source: ReturnType<typeof post>, operationId: unknown) {
+function associatedPost(
+  source: ReturnType<typeof post>,
+  operationId: unknown,
+  previous: ReadonlySet<string>,
+) {
   requireMatch(
     typeof operationId === "string" &&
       /^[a-f0-9]{8}-[a-f0-9]{4}-8[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(operationId),
@@ -53,17 +65,18 @@ function associatedPost(source: ReturnType<typeof post>, operationId: unknown) {
   return { ...source, operationId };
 }
 
-export function selectFirst(input: unknown, now: number) {
+export function selectFirst(input: unknown, now: number, scope: Scope = "wos-69") {
+  const { after, previous } = interval(scope);
   const review = record(input);
   requireMatch(review.from === after && review.complete === true && review.originalValid === true);
   const through = timestamp(review.through);
   requireMatch(through <= now && now - through < 300_000);
-  const source = post(review.first, through);
+  const source = post(review.first, through, after);
   requireMatch(Array.isArray(review.receipts) && review.receipts.length > 0);
   const seen = new Set<string>();
   const rows = review.receipts.map((item: unknown) => {
     const row = record(item);
-    const event = post(row, through);
+    const event = post(row, through, after);
     requireMatch(row.event_id === `tdlib:${channel}:${event.messageId}`);
     requireMatch(!seen.has(event.messageId));
     seen.add(event.messageId);
@@ -87,11 +100,12 @@ export function selectFirst(input: unknown, now: number) {
   );
   // Reuse the listener freshness horizon. Never move on to a newer post if this one ages out.
   requireMatch(now - source.published < 48 * 60 * 60 * 1000);
-  return associatedPost(source, first.operation);
+  return associatedPost(source, first.operation, previous);
 }
 
 /** Validate stored metadata even when no fresh source review is available for submission. */
-export function lockedPost(input: unknown) {
+export function lockedPost(input: unknown, scope: Scope = "wos-69") {
+  const { after, previous } = interval(scope);
   const { messageId, published, code, operationId } = record(input);
   requireMatch(
     typeof published === "number" && Number.isSafeInteger(published) && published % 1000 === 0,
@@ -104,6 +118,7 @@ export function lockedPost(input: unknown) {
       published_at: new Date(published).toISOString().replace(".000Z", "Z"),
     },
     Date.now(),
+    after,
   );
-  return associatedPost(result, operationId);
+  return associatedPost(result, operationId, previous);
 }

@@ -2,14 +2,12 @@ import { closeSync, fsyncSync, openSync, readFileSync, writeFileSync, lstatSync 
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import type { WhiteoutProvider } from "../../src/domain/whiteout-provider.js";
-import { lockedPost, record, requireMatch, selectFirst } from "./selection.js";
-
-const reference = "wos-69";
+import { lockedPost, record, requireMatch, selectFirst, type Scope } from "./selection.js";
 
 // Explicit opt-in prevents accidentally passing the default staging provider.
 // The transport must independently enforce these limits.
 export interface SingleSubmissionProvider extends WhiteoutProvider {
-  readonly scope: typeof reference;
+  readonly scope: Scope;
   readonly maxRequests: 1;
   readonly automaticRetries: 0;
   readonly redirect: "error";
@@ -37,7 +35,8 @@ function readText(file: string) {
 }
 
 // The CLI uses exactly one per-user directory across worktrees. Tests use disposable directories.
-export function oneShot(directory: string) {
+export function oneShot(directory: string, reference: Scope = "wos-69") {
+  requireMatch(reference === "wos-69" || reference === "wos-72");
   const path = (name: string) => join(directory, name + ".json");
   const owner = () => {
     const raw = readText(path("owner"));
@@ -59,7 +58,7 @@ export function oneShot(directory: string) {
   const selection = (evidence: unknown, now: number) => ({
     reference,
     player: owner(),
-    post: selectFirst(evidence, now),
+    post: selectFirst(evidence, now, reference),
   });
   const check = (evidence: unknown, now: number) => {
     requireMatch(!closed());
@@ -74,7 +73,7 @@ export function oneShot(directory: string) {
       const player = owner();
       if (!present(path("candidate"))) return "waiting_for_first_code";
       const raw = readText(path("candidate"));
-      const post = lockedPost(record(JSON.parse(raw) as unknown).post);
+      const post = lockedPost(record(JSON.parse(raw) as unknown).post, reference);
       requireMatch(raw === JSON.stringify({ reference, player, post }));
       return "candidate_locked";
     },

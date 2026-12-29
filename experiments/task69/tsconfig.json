@@ -1,5 +1,5 @@
 {
   "extends": "../../companion/tsconfig.json",
   "compilerOptions": { "noEmit": false, "rootDir": "../..", "outDir": "../../dist/task69" },
-  "include": ["./*.ts", "../../src/domain/whiteout-provider.ts"]
+  "include": ["./*.ts", "../task72/*.ts", "../../src/domain/whiteout-provider.ts"]
 }

@@ -32,6 +32,7 @@
     "test:probe": "npm run probe:build && vitest run --config experiments/task12/vitest.config.ts",
     "one-shot:build": "tsc -p experiments/task69/tsconfig.json",
     "one-shot:status": "npm run one-shot:build && node dist/task69/experiments/task69/driver.js",
+    "next-gift:status": "npm run one-shot:build && node dist/task69/experiments/task72/driver.js --status",
     "test:one-shot": "npm run one-shot:build && vitest run --config experiments/task69/vitest.config.ts",
     "check": "npm run format:check && npm run typecheck && npm run test:probe && npm run test:one-shot && npm run test && npm run test:shuffle && npm run validate"
   },
