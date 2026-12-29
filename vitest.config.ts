@@ -103,6 +103,8 @@ export default defineConfig(async () => {
         "companion/**",
         "experiments/**",
         "dist/**",
+        // Local Wrangler scratch trees can contain copies of the Node-only experiment tests.
+        ".wrangler/**",
         "test/tdlib-pilot-isolated.test.ts",
         "test/tdlib-live.test.ts",
       ],
