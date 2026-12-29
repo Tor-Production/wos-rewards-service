@@ -65,6 +65,19 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
+// The outer guard also holds retryable and permanent responses. Check the provider
+// directly so it cannot claim non-application or replay safety for a limit message.
+it.each(["Claim limit reached, unable to claim.", "unknown", "success", ""])(
+  "classifies the unconfirmed form observation %j as uncertain",
+  async (observation) => {
+    const form = supervisedForm(async () => observation);
+    await expect(form.redeem(owner, first.code, "fixture")).resolves.toEqual({
+      outcome: "uncertain",
+      reasonCode: "outcome_uncertain",
+    });
+  },
+);
+
 it.each([
   ["form_success", "success"],
   ["form_already_redeemed", "already_redeemed"],

@@ -1377,13 +1377,13 @@ Its visible form accepts the same three inputs as the earlier successful observa
 Use the supplied values exactly. No user login, state discovery, service credentials, private
 API, copied request, signing material or historical driver is part of this method.
 
-The local `WhiteoutProvider` handoff records one supervised action. Check the selected
-pair and fresh evidence, verify the three form fields, and consume the exclusive claim
-before confirming once. The local process performs no network I/O. The single-action limit
-applies to our submission. The site's internal request handling is outside our control.
-Do not repeat, follow up, handle a challenge or use another channel on failure. A challenge,
-unexpected response or lost result requires verification. Record only a distinct visible
-success or already-redeemed message as such. Mail confirmation remains separate.
+The operator checked the three visible fields against the locked pair and renewed evidence.
+The local `WhiteoutProvider` handoff consumed the exclusive claim before confirmation
+and recorded the operator's observation. It had no access to the browser fields or network.
+The limit covered one confirmation. The site's internal request count was not observable.
+The scope excluded retries, follow-up lookups, handling challenges and fallback channels.
+Only an explicit success or already-redeemed message qualified for a positive result.
+All other results required verification. In-game mail confirmation remains separate.
 This authorizes no API implementation, unattended delivery, registration or service changes.
 
 **Closed on 2026-12-28 UTC.** The original Telegram announcement and D1 distribution

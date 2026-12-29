@@ -56,8 +56,8 @@ ORDER BY julianday(t.published_at), CAST(t.message_id AS INTEGER)
    requires evidence less than five minutes old and a post within the TDLib 48-hour intake
    window. These are local safety limits. Refresh stale evidence over the same interval
    start. Never skip a disputed, expired or previously locked first candidate.
-5. Selection stops here. The existing cloud watch is read-only. Do not point the staging
-   consumer at the private target.
+5. The read-only cloud watch stopped after identifying the original post. The claim for
+   this scope is closed. Do not point the staging consumer at the private target.
 
 ## Supervised submission completed
 
