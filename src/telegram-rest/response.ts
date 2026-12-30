@@ -27,6 +27,15 @@ export async function readRestOutcome(response: Response): Promise<RedeemResult>
       size += value.byteLength;
     }
     const body = parseEnvelope(bytes.subarray(0, size));
+    // Only the observed fields can confirm a submission. Extra data may carry
+    // an instruction or challenge that changes the meaning of a success code.
+    if (
+      !body ||
+      typeof body !== "object" ||
+      Object.keys(body).some((key) => !["code", "msg", "err_code", "data"].includes(key)) ||
+      ("data" in body && (!Array.isArray(body.data) || body.data.length !== 0))
+    )
+      return uncertain;
     const { result } = classify({ status: response.status, body });
     if (
       typeof result !== "string" &&

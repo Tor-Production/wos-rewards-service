@@ -96,15 +96,16 @@ export async function createTelegramRestService(
           uncertain: number;
         }>();
       if (!gate) throw new Error("rest_window_missing");
-      const expired = gate.ends_ms <= time.getTime() + config.providerTimeoutSeconds * 1000;
-      if (gate.stopped || expired || gate.uncertain) {
+      const cutoff = time.getTime() + config.providerTimeoutSeconds * 1000;
+      if (gate.stopped || gate.ends_ms <= cutoff || gate.uncertain) {
         if (!gate.lease_until_ms || gate.lease_until_ms <= time.getTime()) {
           await db
             .prepare(
               `UPDATE operations SET deadline_at=?1 WHERE deadline_at>?1 AND frozen_at IS NULL
-            AND EXISTS(SELECT 1 FROM rest_window WHERE lease IS NULL OR lease_until_ms<=?2)`,
+            AND EXISTS(SELECT 1 FROM rest_window WHERE starts_at=?4 AND (lease IS NULL OR lease_until_ms<=?2)
+              AND (stopped=1 OR ends_ms<=?3 OR EXISTS(SELECT 1 FROM rest_attempts WHERE outcome='unresolved')))`,
             )
-            .bind(stamp, time.getTime())
+            .bind(stamp, time.getTime(), cutoff, after)
             .run();
         }
       } else {

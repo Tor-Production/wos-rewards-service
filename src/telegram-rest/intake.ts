@@ -52,7 +52,9 @@ export async function acceptRestPost(
         `
     SELECT p.player_id,p.state,p.display_name FROM players p JOIN json_each(?1) j
     ON p.player_id=json_extract(j.value,'$.player_id') AND p.state=json_extract(j.value,'$.state')
-    WHERE julianday(p.created_at)<=julianday(?2) ORDER BY p.player_id
+    WHERE julianday(p.created_at)<=julianday(?2)
+      AND julianday(COALESCE(p.state_updated_at,p.created_at))<=julianday(?2)
+    ORDER BY p.player_id
   `,
       )
       .bind(JSON.stringify(grants.results), published_at)

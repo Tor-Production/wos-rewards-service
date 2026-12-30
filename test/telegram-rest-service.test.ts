@@ -172,6 +172,42 @@ it("excludes historical, duplicate, edited, future and wrong-channel messages an
   expect(f.send).not.toHaveBeenCalled();
 });
 
+it("requires the registered State by publication but permits later display name changes", async () => {
+  const f = await setup();
+  const late = new Date(start + 1500).toISOString();
+  await registry
+    .prepare("UPDATE players SET state_updated_at=?1,updated_at=?1 WHERE player_id=?2")
+    .bind(late, first)
+    .run();
+  await registry
+    .prepare("UPDATE players SET display_name='Renamed',updated_at=?1 WHERE player_id=?2")
+    .bind(late, second)
+    .run();
+  const job = await f.ready();
+  expect(job.player_id).toBe(second);
+  expect(
+    (await ledger.prepare("SELECT player_id FROM operation_players_snapshot").all()).results,
+  ).toEqual([{ player_id: second }]);
+});
+
+it("does not start a request if the queue lease will expire during the timeout", async () => {
+  const f = await setup();
+  const job = await f.ready();
+  const initial = f.input.now();
+  const now = vi.fn(f.input.now).mockReturnValueOnce(initial).mockReturnValueOnce(initial);
+  const service = await createTelegramRestService({
+    ...f.input,
+    now,
+    config: { ...f.input.config, redemptionLeaseSeconds: 30, providerTimeoutSeconds: 29 },
+  });
+  // Service initialization and queue admission read the initial time. Claiming
+  // the job consumes two seconds, leaving only 28s on the window lease.
+  f.advance(2000);
+  await service.consume(delivery(job));
+  expect(f.send).not.toHaveBeenCalled();
+  expect(await ledger.prepare("SELECT 1 FROM rest_attempts").first()).toBeNull();
+});
+
 it("requires a separate database, an explicit provider and grants within the total budget", async () => {
   const f = await setup(1);
   await expect(createTelegramRestService({ ...f.input, ledger: registry })).rejects.toThrow();
@@ -200,6 +236,8 @@ it("does not spend an attempt on a substituted job, changed registration or revo
 it.each([
   "lost",
   "challenge",
+  "nested",
+  "extra",
   "rate",
   "oversized",
   "rounded",
@@ -213,6 +251,8 @@ it.each([
   f.send.mockImplementation(async () => {
     if (kind === "lost") throw Error("lost response");
     if (kind === "challenge") return Response.json({ ...success, challenge: true });
+    if (kind === "nested") return Response.json({ ...success, data: [{ challenge: true }] });
+    if (kind === "extra") return Response.json({ ...success, action: "verify" });
     if (kind === "rate") return Response.json(success, { status: 429 });
     if (kind === "auth") return Response.json(success, { status: 403 });
     if (kind === "redirect")
@@ -250,6 +290,38 @@ it.each([
   expect(f.discord).toHaveBeenCalledOnce();
   expect(f.messages[0]?.content).toContain("1 needs verification, 1 unfinished");
   expect(f.messages[0]?.content).not.toContain("lost response");
+});
+
+it("a repeated roster import cannot reinstate a revoked grant for queued work", async () => {
+  const f = await setup();
+  const job = await f.ready();
+  await ledger.prepare("UPDATE rest_grants SET revoked=1 WHERE player_id=?1").bind(first).run();
+  await expect(
+    ledger
+      .prepare("INSERT OR REPLACE INTO rest_grants(player_id,state) VALUES(?1,'123')")
+      .bind(first)
+      .run(),
+  ).rejects.toThrow();
+  await f.service.consume(delivery(job));
+  expect(f.send).not.toHaveBeenCalled();
+});
+
+it("cannot replace an unresolved reservation with a fabricated successful result", async () => {
+  const f = await setup();
+  f.send.mockRejectedValueOnce(Error("lost reply"));
+  await f.service.consume(delivery(await f.ready()));
+  await expect(
+    ledger
+      .prepare(
+        `INSERT OR REPLACE INTO rest_attempts
+      (player_id,code,operation_id,reserved_ms,completed_ms,outcome)
+      SELECT player_id,code,operation_id,reserved_ms,reserved_ms,'success' FROM rest_attempts`,
+      )
+      .run(),
+  ).rejects.toThrow();
+  expect(await ledger.prepare("SELECT outcome FROM rest_attempts").first()).toEqual({
+    outcome: "unresolved",
+  });
 });
 
 it("a hard stop prevents queued work, admission and rearming", async () => {

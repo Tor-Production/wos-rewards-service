@@ -35,7 +35,7 @@ async function reserve(scope: RestScope, job: RedemptionJobBody, state: string, 
     JOIN rest_grants a ON a.player_id=s.player_id AND a.state=?7 AND a.revoked=0
     JOIN redemptions r ON r.player_id=a.player_id AND r.code=t.code
     JOIN outbox_jobs b ON b.operation_id=o.operation_id AND b.item_key=s.player_id
-    WHERE ${canSend} AND w.lease=?8 AND w.lease_until_ms>?4
+    WHERE ${canSend} AND w.lease=?8 AND w.lease_until_ms>?2 AND r.invocation_expires_at>?11
     AND t.chat_id=?9 AND t.code=?10 AND t.status='accepted'
     AND julianday(t.published_at)>julianday(w.starts_at)
     AND g.source='telegram-rest' AND g.status='active' AND o.type='code_distribution_run'

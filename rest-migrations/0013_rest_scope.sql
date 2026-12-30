@@ -29,6 +29,10 @@ CREATE TABLE rest_grants (
   state TEXT NOT NULL CHECK (length(state) BETWEEN 1 AND 10 AND state NOT GLOB '*[^0-9]*'),
   revoked INTEGER NOT NULL DEFAULT 0 CHECK (revoked IN (0,1))
 ) STRICT;
+-- SQLite REPLACE can implicitly delete the old row without firing a DELETE trigger.
+CREATE TRIGGER rest_grants_no_replace BEFORE INSERT ON rest_grants
+WHEN EXISTS (SELECT 1 FROM rest_grants WHERE player_id=NEW.player_id)
+BEGIN SELECT RAISE(ABORT, 'rest_grant_immutable'); END;
 CREATE TRIGGER rest_grants_pin BEFORE UPDATE ON rest_grants
 WHEN NEW.player_id <> OLD.player_id OR NEW.state <> OLD.state OR NEW.revoked < OLD.revoked
 BEGIN SELECT RAISE(ABORT, 'rest_grant_immutable'); END;
@@ -45,6 +49,9 @@ CREATE TABLE rest_attempts (
   CHECK ((outcome='unresolved') = (completed_ms IS NULL)),
   PRIMARY KEY (player_id, code)
 ) STRICT;
+CREATE TRIGGER rest_attempts_no_replace BEFORE INSERT ON rest_attempts
+WHEN EXISTS (SELECT 1 FROM rest_attempts WHERE player_id=NEW.player_id AND code=NEW.code)
+BEGIN SELECT RAISE(ABORT, 'rest_attempts_immutable'); END;
 CREATE TRIGGER rest_attempts_keep BEFORE DELETE ON rest_attempts
 BEGIN SELECT RAISE(ABORT, 'rest_attempts_keep'); END;
 CREATE TRIGGER rest_attempts_immutable BEFORE UPDATE ON rest_attempts
