@@ -79,9 +79,9 @@ scope and [§18](#18-operator-support-evidence--2026-09-19) for the earlier supp
 **disabled** and stays disabled until the production-activation prerequisites in
 [§4](#4-required-authorization-and-evidence-before-adding-a-real-provider) and every item in
 [§5](#5-acceptance-criteria-for-a-production-provider) are satisfied and a maintainer records
-explicit activation approval here. A separately approved offline implementation slice also
-remains blocked until §4's implementation prerequisites are satisfied; no such slice is
-approved by this amendment acceptance.
+explicit activation approval here. On 2026-12-30 the maintainer separately approved
+[the #21 offline REST adapter](#24-rest-adapter-contract-for-21) using the contract
+exercised in #78. That decision leaves the live service disabled.
 
 - `PRODUCTION_REDEMPTION_ENABLED` must be `false` in every environment.
 - `PROVIDER_MODE` is `mock` in development, automated tests, and staging.
@@ -159,6 +159,10 @@ Identifiers passed to and stored by the provider adapter are **canonical strings
 ---
 
 ## 4. Required authorization and evidence before adding a real provider
+
+The maintainer approved a limited exception for implementing and testing the #21 adapter
+with synthetic inputs and injected transport under [§24](#24-rest-adapter-contract-for-21).
+The following requirements still govern other implementations and live use.
 
 Items 1 and 2 must exist **before** a real provider is implemented:
 
@@ -1534,3 +1538,32 @@ use is open in [#20](https://github.com/Tor-Production/wos-rewards-service/issue
 The limits in the proposed first window are local safety bounds. They do not establish
 the operator's limits or extend authorization to registered players. Sections 4 and 5
 remain in force. This change makes no deployment, live request or change of runtime mode.
+
+## 24. REST adapter contract for #21
+
+On 2026-12-30 UTC, after reviewing the #80 scope, the project maintainer explicitly
+approved using the REST contract from [#78](https://github.com/Tor-Production/wos-rewards-service/issues/78)
+for [#21](https://github.com/Tor-Production/wos-rewards-service/issues/21) and requested the
+real REST adapter after merging #80. This narrow decision supersedes the pending offline
+decision in §23. It permits implementing the provider and validating it locally with
+injected transport, synthetic signing inputs and external network access denied. The
+maintainer's account of the operator's position is recorded in §21. No additional
+operator documentation, rate limits or permission for delegated live use were supplied.
+
+The working contract is the [observed format in §17](#sanitized-observed-request-and-response-shape)
+as exercised in [§22](#22-single-direct-rest-submission-for-78). Use the fixed HTTPS
+destination, POST method, URL-encoded body, supplied State, exact code, Unix seconds and
+signature described there. Keep signing material outside the repository. Accept only
+HTTP 200 with `code=0`, `msg=SUCCESS`, `err_code=20000` or `code=1`, `msg=RECEIVED`,
+`err_code=40008`. The [existing probe fixture](../experiments/task12/probe.test.ts)
+also covers `RECEIVED.` with one trailing period. Optional data must be an empty array.
+Stop on any other response, timeout or loss of evidence.
+The local idempotency key has no upstream guarantee. Send no retries, redirects,
+lookups, preliminary login, challenge requests or browser submissions.
+
+Use only the isolated staging workflow in [the #21 plan](telegram-rest-staging.md).
+Limit one submission per reserved pair, one in flight, a minute after confirmation,
+ten total reservations and 48 hours maximum per local window. These are project limits.
+The budget for external requests under this implementation decision is **zero**.
+No reuse of #78, credential provisioning, deployment, roster change or live activation
+is approved. The live gates in §§4, 5 and 8 and the default mock selection remain intact.

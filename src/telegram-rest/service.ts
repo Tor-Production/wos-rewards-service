@@ -1,19 +1,18 @@
 import { dispatchOutput, type DiscordTransport } from "../discord/delivery";
 import { isActiveBridge, type TelegramReceiver } from "../discovery/telegram-bridge";
 import type { QueueProducer } from "../domain/queue-jobs";
-import type { WhiteoutProvider } from "../domain/whiteout-provider";
 import { expandPage } from "../operations/distribution";
 import { recover } from "../operations/recovery";
 import { summaryPage } from "../operations/summary";
 import { dispatchOutbox } from "../outbox/dispatcher";
-import { MockWhiteoutProvider } from "../providers/mock-whiteout-provider";
 import { consumeDlq, type Delivery } from "../redemption/consumer";
 import { budgetDatabase } from "../runtime/db";
 import { dispatchRestJob } from "./dispatch";
 import { acceptRestPost, type RestScope } from "./intake";
+import type { RestClient } from "./provider";
 
 export interface TelegramRestDependencies extends RestScope {
-  readonly provider: WhiteoutProvider;
+  readonly client: RestClient;
   readonly distribution: QueueProducer;
   readonly discord: DiscordTransport;
 }
@@ -24,11 +23,11 @@ export interface TelegramRestService extends TelegramReceiver {
 }
 
 // No public route or environment switch. An explicitly isolated worker must
-// supply all four capabilities. There is no fallback to the mock consumer.
+// supply the signer and transport. There is no fallback to the mock consumer.
 export async function createTelegramRestService(
   input: TelegramRestDependencies,
 ): Promise<TelegramRestService> {
-  const { after, ledger, registry, now, distribution, provider, discord } = input;
+  const { after, ledger, registry, now, distribution, discord } = input;
   const config = {
     ...input.config,
     providerMaxInvocations: 1,
@@ -42,13 +41,14 @@ export async function createTelegramRestService(
     !config.discordDeliveryEnabled ||
     !isActiveBridge(after, now()) ||
     ledger === registry ||
-    !provider ||
-    provider instanceof MockWhiteoutProvider ||
+    typeof input.client?.sign !== "function" ||
+    typeof input.client?.send !== "function" ||
     !distribution ||
     !discord
   )
     throw new Error("rest_scope_invalid");
 
+  const client = { sign: input.client.sign, send: input.client.send };
   const primary = await registry
     .prepare("SELECT 1 FROM sqlite_master WHERE name='rest_window'")
     .first();
@@ -74,7 +74,7 @@ export async function createTelegramRestService(
         return "unavailable";
       }
     },
-    consume: (message) => dispatchRestJob(scope, message, provider),
+    consume: (message) => dispatchRestJob(scope, message, client),
     deadLetter: (message) => consumeDlq(message, { db: ledger, now }),
     async scheduled() {
       const db = budgetDatabase(ledger, 44);

@@ -11,12 +11,7 @@ export interface ObservedFields {
 }
 
 /** Callers validate scope and inputs before serialization. Signing stays outside the codec. */
-export function serializeForm(
-  player: PlayerRef,
-  code: string,
-  nowMs: number,
-  sign: (canonical: string) => string,
-): string | null {
+export function prepareForm(player: PlayerRef, code: string, nowMs: number) {
   const fields = {
     cdk: code,
     fid: player.playerId,
@@ -26,15 +21,30 @@ export function serializeForm(
   const canonical = Object.entries(fields)
     .map(([k, v]) => `${k}=${v}`)
     .join("&");
-  const signature = sign(canonical);
-  if (!/^[a-f0-9]{32}$/.test(signature)) return null;
-  return new URLSearchParams({
-    sign: signature,
-    fid: fields.fid,
-    cdk: fields.cdk,
-    kid: fields.kid,
-    time: fields.time,
-  }).toString();
+  return {
+    canonical,
+    encode(signature: string): string | null {
+      if (typeof signature !== "string" || !/^[a-f0-9]{32}$/.test(signature)) return null;
+      return new URLSearchParams({
+        sign: signature,
+        fid: fields.fid,
+        cdk: fields.cdk,
+        kid: fields.kid,
+        time: fields.time,
+      }).toString();
+    },
+  };
+}
+
+/** The original Node experiment has a synchronous signer. */
+export function serializeForm(
+  player: PlayerRef,
+  code: string,
+  nowMs: number,
+  sign: (canonical: string) => string,
+): string | null {
+  const form = prepareForm(player, code, nowMs);
+  return form.encode(sign(form.canonical));
 }
 
 /** The caller limits response bytes before buffering. A malformed body yields no envelope. */
