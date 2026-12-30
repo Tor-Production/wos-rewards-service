@@ -1567,3 +1567,29 @@ ten total reservations and 48 hours maximum per local window. These are project 
 The budget for external requests under this implementation decision is **zero**.
 No reuse of #78, credential provisioning, deployment, roster change or live activation
 is approved. The live gates in §§4, 5 and 8 and the default mock selection remain intact.
+
+## 25. One automatic REST attempt for #82
+
+On 2026-12-31 Kyiv time the maintainer explicitly authorized **one** real automated
+activation for one privately specified, owned account and State, for the next new
+`@wosrewards` gift after the request. This is a separate, single-attempt exception
+to §§4 and 8 for [#82](https://github.com/Tor-Production/wos-rewards-service/issues/82).
+It adopts the fixed destination, request, signing and response contract of
+[§24](#24-rest-adapter-contract-for-21) with the provider merged in #81. The single use
+belongs to this approval alone. The old claims in §§16 and 22 remain spent.
+
+The UTC cutoff is `2026-12-30T22:27:53Z`, exclusive. The last known original message
+was 499. The main staging registry confirmed the approved registration and State
+before the cutoff. Use the earliest new original gift in the private TDLib bridge
+after the cutoff, ordered by publication time and numeric message ID. Pin the
+first candidate. Never substitute a later gift or a different registration.
+Check the active source receipt, matching distribution and roster, and the original
+State again before dispatch. Stop if the evidence is inconsistent or stale.
+
+The real attempt is separate from the main staging mock ledger and Discord report.
+Consume an exclusive durable claim before signing. One HTTPS POST maximum with a
+30-second deadline and no redirects, login, other game requests, challenge handling,
+form, automatic retry or manual replay. Treat loss of evidence as a spent claim
+needing verification. API confirmation is separate from verification of game mail.
+No other player, production use, broad automatic rollout or further publisher contact
+is authorized. Deployment and secret provisioning remain separate operational decisions.
