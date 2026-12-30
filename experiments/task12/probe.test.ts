@@ -2,7 +2,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
+import {
+  createServer,
+  request as localRequest,
+  type IncomingMessage,
+  type RequestOptions,
+} from "node:http";
 import {
   consumeMarker,
   assertReplayAuthorization,
@@ -288,12 +294,125 @@ describe("separately authorized duplicate check", () => {
   });
 });
 
+describe("API client over loopback HTTP", () => {
+  const success = '{"code":0,"msg":"SUCCESS","err_code":20000,"data":[]}';
+  const received = '{"code":1,"msg":"RECEIVED","err_code":40008}';
+  const nested = String.raw`{"code":0,"msg":"SUCCESS","err_code":20000,"data":[{"msg":"}:\"{"}]}`;
+  const atLimit = success.padEnd(16_384);
+  const tooLarge = atLimit + " ";
+  const duplicate = String.raw`{"code":1,"\u0063ode":0,"msg":"SUCCESS","err_code":20000}`;
+  const invalidUtf8 = Buffer.concat([
+    Buffer.from(success.slice(0, -1) + ',"detail":"'),
+    Buffer.from([0xff]),
+    Buffer.from('"}'),
+  ]);
+  it.each([
+    [200, atLimit, false, "success"],
+    [200, nested, false, "success"],
+    [200, received, false, "already_redeemed"],
+    [200, tooLarge, false, "response_too_large"],
+    [200, success, true, "transport_unresolved"],
+    [200, duplicate, false, "unexpected_schema"],
+    [200, '{"code":0,"msg":"ERROR","msg":"SUCCESS","err_code":20000}', false, "unexpected_schema"],
+    [200, '{"code":0,"msg":"SUCCESS","err_code":20000', false, "unexpected_schema"],
+    [200, invalidUtf8, false, "unexpected_schema"],
+    [307, success, false, "redirect"],
+    [401, success, false, "auth_or_challenge"],
+    [403, tooLarge, false, "auth_or_challenge"],
+    [429, success, true, "rate_limit"],
+    [503, tooLarge, false, "http_unresolved"],
+  ] as const)("handles HTTP %i (case %#) in one POST", async (status, body, truncated, stop) => {
+    const f = fixture();
+    const requests: unknown[] = [];
+    const server = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const bytes = Buffer.concat(chunks);
+      requests.push({
+        method: req.method,
+        path: req.url,
+        contentType: req.headers["content-type"],
+        correctLength: Number(req.headers["content-length"]) === bytes.length,
+        fields: [...new URLSearchParams(bytes.toString())],
+      });
+      res.writeHead(status, {
+        Connection: "close",
+        ...(truncated ? { "Content-Length": Buffer.byteLength(body) + 1 } : {}),
+        ...(status === 307 ? { Location: "/unexpected" } : {}),
+      });
+      // A truncated response can contain a complete, valid success object.
+      res.write(body.slice(0, 12));
+      res.end(body.slice(12));
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw Error("loopback unavailable");
+      // Only this test substitutes the socket destination. Forward no routing options.
+      https.request
+        .mockReset()
+        .mockImplementation(
+          (url: string, options: RequestOptions, callback: (res: IncomingMessage) => void) => {
+            expect(url).toBe(ENDPOINT);
+            expect(JSON.parse(readFileSync(f.marker, "utf8"))).toMatchObject({
+              budgetConsumed: true,
+            });
+            return localRequest(
+              {
+                hostname: "127.0.0.1",
+                port: address.port,
+                path: new URL(url).pathname,
+                method: options.method,
+                headers: options.headers,
+                signal: options.signal,
+                agent: false,
+              },
+              callback,
+            );
+          },
+        );
+      f.deps.transport = onePost;
+      const p = f.provider();
+      if (stop === "success" || stop === "already_redeemed") {
+        await expect(redeem(p)).resolves.toEqual({ outcome: stop });
+      } else {
+        await expect(redeem(p)).rejects.toThrow(stop);
+      }
+      expect(p.observation).toMatchObject({ requests: 1, markerConsumed: true, stopReason: stop });
+      if (status !== 200) expect(p.observation).toMatchObject({ httpStatus: status, response: {} });
+      expect(JSON.stringify(p.observation)).not.toMatch(/SYNTHETIC|123456789|bbbbbbbb|detail/);
+      await expect(redeem(f.provider())).rejects.toThrow("attempt_unavailable");
+      expect(https.request).toHaveBeenCalledOnce();
+      expect(requests).toEqual([
+        {
+          method: "POST",
+          path: new URL(ENDPOINT).pathname,
+          contentType: "application/x-www-form-urlencoded",
+          correctLength: true,
+          fields: [
+            ["sign", "b".repeat(32)],
+            ["fid", authorization.playerId],
+            ["cdk", authorization.code],
+            ["kid", authorization.state],
+            ["time", String(now / 1000)],
+          ],
+        },
+      ]);
+    } finally {
+      server.close();
+      server.closeAllConnections();
+      await once(server, "close");
+      https.request.mockReset();
+    }
+  });
+});
+
 describe("native transport with synthetic socket", () => {
   it("preserves a non-JSON 403 without retaining its body or retrying", async () => {
     https.request.mockReset();
     const req = new EventEmitter() as EventEmitter & { end: () => void };
-    const res = new EventEmitter() as EventEmitter & { statusCode: number };
-    res.statusCode = 403;
+    const res = Object.assign(new EventEmitter(), { statusCode: 403, destroy: vi.fn() });
     https.request.mockImplementation((_url, options, cb) => {
       expect(options.headers).toEqual({
         "Content-Type": "application/x-www-form-urlencoded",
@@ -316,6 +435,7 @@ describe("native transport with synthetic socket", () => {
     const p = f.provider();
     await expect(redeem(p)).rejects.toThrow("auth_or_challenge");
     expect(p.observation).toMatchObject({ httpStatus: 403, response: {} });
+    expect(res.destroy).toHaveBeenCalledOnce();
     expect(JSON.stringify(p.observation)).not.toContain("private server response");
     expect(https.request).toHaveBeenCalledTimes(1);
   });

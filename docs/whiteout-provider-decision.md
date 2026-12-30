@@ -69,12 +69,11 @@ The accepted policy is §§4, 5 and 8 as now amended. The broader stage A–D pr
 pending, and §17 separates the sanitized historical observations from the external evidence
 still required.
 
-**Operator-support update, recorded 2026-09-21:** the maintainer supplied Whiteout Survival
-CS's response dated 2026-09-19: **official support unable to provide the requested
-API/integration information**. This is neither authorization nor an explicit prohibition
-or denial. Upstream authorization and an authorized/versioned API contract are still
-missing; real-provider implementation remains blocked. See
-[§18](#18-operator-support-evidence--2026-09-19) for the evidence and next options.
+**API decision, 2026-12-30 UTC.** The maintainer reports that the operator has no objection
+to API use and will keep the technical instructions private. The maintainer chose the API
+and ruled out further outreach. Use the [observed contract](#sanitized-observed-request-and-response-shape)
+to test the existing client. See [§21](#21-api-use-and-local-http-verification) for the
+scope and [§18](#18-operator-support-evidence--2026-09-19) for the earlier support reply.
 
 **No authorized production `WhiteoutProvider` exists.** Production gift-code redemption is
 **disabled** and stays disabled until the production-activation prerequisites in
@@ -1335,7 +1334,7 @@ Upstream operator authorization, an authorized contract, and separately scoped m
 implementation approval are still required before a real provider is implemented. §§4, 5,
 8 and 13 are unchanged; this evidence record authorizes no implementation or external action.
 
-Smallest maintainer options:
+Options considered in September, superseded by [§21](#21-api-use-and-local-http-verification):
 
 1. Keep real-provider work blocked and continue independent product work.
 2. Seek a referral to an appropriate official developer, business or operator contact, if
@@ -1452,3 +1451,23 @@ accepted credentials, server quotas or upstream replay safety.
 
 This review grants no request budget. It leaves the supervised #72 scope, prior attempts
 and production requirements unchanged.
+
+## 21. API use and local HTTP verification
+
+On 2026-12-30 UTC the maintainer reported having already contacted the game operator.
+According to the maintainer, the operator has no objection to API use and will not share
+private technical documentation. The maintainer directed us to use the API and explicitly
+declined further outreach. Do not contact the publisher again for this task.
+
+For [#20](https://github.com/Tor-Production/wos-rewards-service/issues/20), the technical
+basis is the successful Postman example and [§17](#sanitized-observed-request-and-response-shape).
+The report supplies no version guarantee, quota, scope for acting for other players or
+rule for determining whether a lost response applied a reward. The service provider in
+[#21](https://github.com/Tor-Production/wos-rewards-service/issues/21) remains subject to §4.
+
+[#76](https://github.com/Tor-Production/wos-rewards-service/issues/76) tests the existing
+experimental provider with a [loopback HTTP server](../experiments/task12/README.md#local-http-integration).
+This verifies request serialization, response handling and the single-use claim across a
+socket. It supplies no live first-application evidence. The two §16 budgets remain spent,
+and the [#72 form attempt](#next-gift-after-wos2027-72) has its own scope. No additional
+attempt, fallback submission, automatic retry or change to the deployed provider is included.
