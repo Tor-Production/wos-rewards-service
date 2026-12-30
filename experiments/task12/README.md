@@ -15,8 +15,9 @@ git diff --check
 ```
 
 Default driver execution prints an offline notice and does no network I/O. No npm script
-invokes live mode. Tests inject synthetic signers/transports; the native HTTPS tests replace
-the socket API. The root Workers suite excludes this Node-only experiment directory.
+invokes live mode. Tests use synthetic inputs and a placeholder signer. They replace the
+HTTPS request function with either an in-memory double or a local HTTP connection.
+The root Workers suite excludes this Node-only experiment directory.
 
 The explicit `--live` mode reads the original fixed private `authorization.json`; it takes no pair,
 endpoint, marker, path, or run-ID command-line overrides. The manifest requires reference,
@@ -51,6 +52,25 @@ Both scopes are now consumed. The replay returned HTTP 200, RECEIVED/40008 (alre
 The fixed headers and form order match the inspected user-supplied Postman collection;
 there is no header rotation or challenge handling. Prior live evidence pins the original
 header shape and must not be rewritten to describe the updated request.
+
+## Local HTTP integration
+
+`npm run test:probe` includes the [loopback cases](probe.test.ts). Each creates a temporary
+HTTP server bound to `127.0.0.1` on a system-assigned port. Only the test redirects the
+socket there. The existing provider checks the attempt marker and makes one POST. The
+receiver checks the path, form fields, content type and byte count. A second provider
+using the same marker must stop before opening a socket.
+
+Any status other than 200 ends the request at the headers. This preserves a 403, 429 or
+503 even when the body is oversized or incomplete. For HTTP 200, the client accepts only
+a complete UTF-8 JSON object of at most 16,384 bytes with unique top-level keys.
+The top-level status fields must use integer literals. A fractional or exponential
+value can round to a recognized status during JSON parsing and give a false result.
+An unresolved response consumes the attempt. The tests do not exercise TLS, live signing
+or the game's acceptance of a new code.
+
+The transport and test changes alter the local harness digest. Historical digests and
+consumed authorizations remain tied to their original revisions.
 
 ## Local one-player rehearsal
 
