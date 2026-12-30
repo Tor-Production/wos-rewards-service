@@ -5,6 +5,7 @@ import { telegramChannel } from "../discovery/telegram-bridge";
 import { consume, type Delivery } from "../redemption/consumer";
 import { mutableOperation } from "../runtime/db";
 import type { RestScope } from "./intake";
+import { createReservedRestProvider, type RestClient } from "./provider";
 
 const unknown: RedeemResult = { outcome: "uncertain", reasonCode: "outcome_uncertain" };
 
@@ -65,11 +66,7 @@ async function reserve(scope: RestScope, job: RedemptionJobBody, state: string, 
   return result.meta.changes === 1;
 }
 
-export async function dispatchRestJob(
-  scope: RestScope,
-  message: Delivery,
-  provider: WhiteoutProvider,
-) {
+export async function dispatchRestJob(scope: RestScope, message: Delivery, client: RestClient) {
   const { ledger, config, now, after } = scope;
   const job = message.body;
   if (!isRedemptionJobBody(job)) {
@@ -139,11 +136,16 @@ export async function dispatchRestJob(
       const start = now().getTime();
       if (!(await reserve(scope, job, player.state, token)))
         return { outcome: "permanent", reasonCode: "scope_rejected" };
-      // A failed or slow reservation cannot send after the consumer timed out.
-      if (now().getTime() - start >= config.providerTimeoutSeconds * 1000) return unknown;
-      const result = await provider.redeem(player, code, key);
-      if (result.outcome !== "success" && result.outcome !== "already_redeemed") return unknown;
-      return { outcome: result.outcome };
+      // The consumer's timeout includes the D1 reservation. Never restart the
+      // clock for signing or for a slow response body.
+      const provider = createReservedRestProvider(client, {
+        playerId: job.player_id,
+        state: player.state,
+        code: job.code,
+        deadlineMs: start + config.providerTimeoutSeconds * 1000,
+        now,
+      });
+      return provider.redeem(player, code, key);
     },
   };
   try {

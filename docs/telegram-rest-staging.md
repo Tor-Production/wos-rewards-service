@@ -2,25 +2,43 @@
 
 [Issue #21](https://github.com/Tor-Production/wos-rewards-service/issues/21) has a local
 Workers implementation. The deployed Telegram bridge still routes new codes to the main
-staging mock service. This branch supplies no selectable game adapter, network destination,
-signing material, Wrangler binding or live activation. See the
-[provider decision](whiteout-provider-decision.md#23-isolated-telegram-distribution-for-21).
+staging mock service. The [REST adapter](../src/telegram-rest/provider.ts) implements
+the [approved #78 contract](whiteout-provider-decision.md#24-rest-adapter-contract-for-21)
+inside the isolated service. No Wrangler binding, signing material or live activation
+is included.
 
 ## Reproduce the local tests
 
 From a checkout with the lockfile dependencies installed, run
 
 ```sh
-npm run test:worker -- test/telegram-rest-service.test.ts test/telegram-rest-summary.test.ts
+npm run test:worker -- test/telegram-rest-provider.test.ts test/telegram-rest-service.test.ts test/telegram-rest-summary.test.ts
 npm run test:probe
 npm run check
 ```
 
 The Worker tests use two local databases, the existing hosted queue handler, a simulated
-inbox, a recording distribution queue and a recording Discord transport. The injected
-`WhiteoutProvider` builds a synthetic POST in memory. The serializer and envelope parser
-are shared with the experimental client. The probe suite also uses a loopback HTTP server.
-These tests exercise neither game authentication nor live Discord delivery.
+inbox, a recording distribution queue and a recording Discord transport. The provider
+forms a signed POST using synthetic material. A recording transport inspects the Request
+in memory. A separate fixture compares its encoded bytes against a Node-generated example.
+The serializer and envelope parser are shared with the experimental client. The probe
+suite also uses a loopback HTTP server. These tests do not establish live acceptance
+by the game or delivery to Discord.
+
+## Adapter boundary
+
+The service requires a signer and a single-request transport. Neither has an automatic
+fallback. The queue consumer creates a fresh `WhiteoutProvider` only after the ledger
+reserves the player, State and gift. The provider consumes that instance before its first
+await, checks the exact local key, signs the captured fields and issues at most one POST.
+The consumer deadline includes reservation, signing, transport and body reads. A late
+signature cannot start a submission. The adapter aborts pending I/O at the deadline and
+retains uncertainty even if a transport ignores cancellation.
+
+The Worker requests JSON and sends URL-encoded fields to the fixed §17 endpoint. It
+does not supply browser identity, Origin, Referer or cookies. The historical Node test
+used different request headers. A future approved staging check must establish whether
+the Worker request is accepted. On refusal, preserve the hold and investigate separately.
 
 ## Processing rules
 
@@ -52,11 +70,11 @@ These tests exercise neither game authentication nor live Discord delivery.
 This procedure requires a separate approval. There is no live launch command in this change.
 
 1. Resolve [#20](https://github.com/Tor-Production/wos-rewards-service/issues/20) for the
-   intended scope and record the contract, operator scope and authorization under
+   intended live scope and record the applicable limits and authorization under
    [§4](whiteout-provider-decision.md#4-required-authorization-and-evidence-before-adding-a-real-provider).
-   Review a single-POST provider with a bounded timeout and no redirects, automatic retries,
-   extra lookups, form fallback or challenge handling. Approve the staging resources,
-   deployment, secret handling and exact live attempt separately.
+   Review the transport binding for retries, redirects and unexpected network requests.
+   Approve the staging resources, deployment, secret handling and exact live attempt
+   separately.
 2. Use a private staging receiver with its own D1, distribution queue, dead-letter queue
    and minute schedule. Bind the main staging registry for reads. On the **new empty ledger
    only**, apply the standard migrations in order and then

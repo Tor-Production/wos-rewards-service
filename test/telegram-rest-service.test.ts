@@ -2,12 +2,9 @@ import { applyD1Migrations, reset } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeEach, expect, it, vi } from "vitest";
 import { telegramChannel } from "../src/discovery/telegram-bridge";
-import type { WhiteoutProvider } from "../src/domain/whiteout-provider";
 import { RUNTIME_FOOTER } from "../src/operations/summary";
-import { serializeForm } from "../src/providers/observed-envelope";
-import { readRestOutcome } from "../src/telegram-rest/response";
+import { createRestSigner } from "../src/telegram-rest/provider";
 import hosted from "../src/tdlib-live";
-import { MockWhiteoutProvider } from "../src/providers";
 import { createTelegramRestService } from "../src/telegram-rest/service";
 import { FIXTURE_NOW, RecordingQueue, seedCodes, seedPlayer, testConfig } from "./support/fixtures";
 
@@ -57,25 +54,10 @@ async function setup(limit = 4) {
     return Response.json({ id: "123456789" });
   });
   const send = vi.fn(async (_: Request) => Response.json(success));
-  // Network is denied by the Worker test pool. Signatures and the receiver
-  // are synthetic. Use the exact serializer and parser from the local client.
-  const provider: WhiteoutProvider = {
-    async redeem(player, code) {
-      const body = serializeForm(player, code, t, () => "a".repeat(32));
-      if (!body) throw Error("invalid fixture");
-      const result = await send(
-        new Request("https://fixture.invalid/api/gift_code", {
-          method: "POST",
-          redirect: "manual",
-          headers: { "Content-Type": "application/x-www-form-urlencoded" },
-          body,
-        }),
-      );
-      return readRestOutcome(result);
-    },
-  };
+  // Exercise the actual provider after D1 admission, without network access.
+  const client = { sign: vi.fn(createRestSigner("synthetic-test-only")), send };
   const config = testConfig({ discordDeliveryEnabled: true });
-  const input = { config, registry, ledger, after, distribution, now, provider, discord };
+  const input = { config, registry, ledger, after, distribution, now, client, discord };
   const service = await createTelegramRestService(input);
   async function ready() {
     expect(await service.acceptTelegram(post, after)).toBe("accepted");
@@ -122,7 +104,9 @@ it("routes one fresh post to consenting registrations and one admin summary acro
   await restarted.consume(delivery(next));
   for (let i = 0; i < 9; i++) await restarted.scheduled();
   expect(f.send).toHaveBeenCalledTimes(2);
+  expect(f.input.client.sign).toHaveBeenCalledTimes(2);
   for (const [i, [req]] of f.send.mock.calls.entries()) {
+    expect(req.url).toBe("https://wos-giftcode-api.centurygame.com/api/gift_code");
     expect(req.method).toBe("POST");
     expect(req.redirect).toBe("manual");
     const form = new URLSearchParams(await req.text());
@@ -208,11 +192,16 @@ it("does not start a request if the queue lease will expire during the timeout",
   expect(await ledger.prepare("SELECT 1 FROM rest_attempts").first()).toBeNull();
 });
 
-it("requires a separate database, an explicit provider and grants within the total budget", async () => {
+it("requires a separate database, both REST capabilities and grants within budget", async () => {
   const f = await setup(1);
   await expect(createTelegramRestService({ ...f.input, ledger: registry })).rejects.toThrow();
   await expect(
-    createTelegramRestService({ ...f.input, provider: new MockWhiteoutProvider() }),
+    // @ts-expect-error JavaScript callers can omit the signer.
+    createTelegramRestService({ ...f.input, client: { send: f.send } }),
+  ).rejects.toThrow();
+  await expect(
+    // @ts-expect-error Missing transport must never fall back to global fetch.
+    createTelegramRestService({ ...f.input, client: { sign: f.input.client.sign } }),
   ).rejects.toThrow();
   expect(await f.service.acceptTelegram(post, after)).toBe("rejected");
   expect(await ledger.prepare("SELECT 1 FROM operations").first()).toBeNull();
@@ -304,6 +293,24 @@ it("a repeated roster import cannot reinstate a revoked grant for queued work", 
   ).rejects.toThrow();
   await f.service.consume(delivery(job));
   expect(f.send).not.toHaveBeenCalled();
+});
+
+it("keeps the reservation across a signer failure, restart and redelivery", async () => {
+  const f = await setup();
+  const job = await f.ready();
+  f.input.client.sign.mockRejectedValueOnce(Error("synthetic failure"));
+  await f.service.consume(delivery(job));
+  const restarted = await createTelegramRestService(f.input);
+  f.advance(180000);
+  await restarted.consume(delivery(job));
+  for (let i = 0; i < 9; i++) await restarted.scheduled();
+  expect(f.input.client.sign).toHaveBeenCalledOnce();
+  expect(f.send).not.toHaveBeenCalled();
+  expect(await ledger.prepare("SELECT outcome FROM rest_attempts").first()).toEqual({
+    outcome: "unresolved",
+  });
+  expect(f.messages[0]?.content).toContain("1 needs verification, 1 unfinished");
+  expect(f.messages[0]?.content).not.toContain("synthetic failure");
 });
 
 it("cannot replace an unresolved reservation with a fabricated successful result", async () => {

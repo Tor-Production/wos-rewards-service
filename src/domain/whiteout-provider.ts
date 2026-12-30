@@ -2,8 +2,8 @@
  * Provider contracts owned by `docs/architecture/redemption-state-machine.md` section 11.
  *
  * All Whiteout Survival access goes through `WhiteoutProvider`. No authorized production
- * implementation exists, and none may be added until every item in
- * `docs/whiteout-provider-decision.md` sections 4 and 5 is satisfied and recorded there.
+ * implementation exists. Section 24 of `docs/whiteout-provider-decision.md` covers the
+ * isolated #21 adapter. Live use remains subject to section 4 and production to section 5.
  */
 
 /**
