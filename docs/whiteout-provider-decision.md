@@ -1477,3 +1477,27 @@ This verifies request serialization, response handling and the single-use claim 
 socket. It supplies no live first-application evidence. The two §16 budgets remain spent,
 and the [#72 form attempt](#next-gift-after-wos2027-72) is closed. No additional
 attempt, fallback submission, automatic retry or change to the deployed provider is included.
+
+## 22. Single direct REST submission for #78
+
+On 2026-12-30 the maintainer approved [#77](https://github.com/Tor-Production/wos-rewards-service/pull/77)
+and explicitly authorized one live REST submission for a different, privately specified
+player and State with the exact code from [post 499](https://t.me/wosrewards/499). The
+maintainer confirmed that the code had not been applied on that account and required
+zero retries and no form. A read-only staging check matched the player, State and original
+receipt. The staging simulation supplies no evidence of in-game application.
+
+This narrow exception to §§4 and 8 uses the existing local experimental WhiteoutProvider
+and the [observed contract in §17](#sanitized-observed-request-and-response-shape), including
+the fixed HTTPS POST destination, URL-encoded fields, existing in-memory signer and recorded
+response mapping. It applies only to [#78](https://github.com/Tor-Production/wos-rewards-service/issues/78).
+The private input and exclusive attempt marker are under the fixed Windows application-data
+directory `wos-rewards-service/rest-78`, reference `wos-rest-78`. The local dispatch window
+is 2026-12-30 13:29–15:00 UTC with a 30-second deadline. One dispatch consumes the entire
+budget even on interruption. No other account, lookup, login, redirect, challenge handling,
+retry, browser fallback or second game request is allowed. Never rearm a spent claim.
+
+The operator's limits, replay safety and failure semantics remain unknown. Stop on any
+failure and keep an uncertain outcome unresolved. Record the allowlisted API observation
+separately from confirmation in game mail. No change to the prior budgets, service provider,
+staging, production or deployment is included.

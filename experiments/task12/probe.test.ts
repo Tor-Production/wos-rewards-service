@@ -17,6 +17,7 @@ import {
   ExperimentalWhiteoutProvider,
   REFERENCE,
   REPLAY_REFERENCE,
+  REST_78,
   type Authorization,
   type Dependencies,
   type WireRequest,
@@ -223,6 +224,73 @@ describe("offline containment", () => {
   it("unexpected schema stops", async () => {
     const f = fixture(null);
     await expect(redeem(f.provider())).rejects.toThrow("unexpected_schema");
+  });
+});
+
+describe("single direct REST submission #78", () => {
+  const grant = {
+    ...authorization,
+    reference: REST_78,
+    startsAt: "2026-12-30T13:29:00Z",
+    cutoff: "2026-12-30T15:00:00Z",
+  } as const;
+  function scoped() {
+    const f = fixture();
+    f.deps.now = () => Date.parse(grant.startsAt) + 1000;
+    f.deps.consume = (at) => consumeMarker(f.marker, at, REST_78);
+    const send = (change: Partial<Authorization> = {}, id: string = REST_78) =>
+      new ExperimentalWhiteoutProvider(
+        { ...grant, ...change },
+        digest,
+        f.deps,
+        true,
+        REST_78,
+      ).redeem({ playerId: grant.playerId, state: grant.state }, grant.code, id);
+    return { ...f, send };
+  }
+
+  it.each([
+    { reference: REFERENCE },
+    { reference: REPLAY_REFERENCE },
+    { unredeemed: false },
+    { alreadyAppliedConfirmed: true },
+    { startsAt: "2026-12-30T13:28:59Z" },
+    { cutoff: "2026-12-30T15:00:01Z" },
+    { playerId: "777" },
+    { state: "777" },
+    { code: "synthetic" },
+  ] as const)("rejects changed scope %j", async (change) => {
+    const f = scoped();
+    await expect(f.send(change)).rejects.toThrow("guard_rejected");
+    expect(f.transport).not.toHaveBeenCalled();
+  });
+
+  it("rejects a historical id and a dispatch too close to the cutoff", async () => {
+    const f = scoped();
+    await expect(f.send({}, REFERENCE)).rejects.toThrow("guard_rejected");
+    f.deps.now = () => Date.parse(grant.cutoff) - DEADLINE_MS + 1;
+    await expect(f.send()).rejects.toThrow("guard_rejected");
+    expect(f.transport).not.toHaveBeenCalled();
+  });
+
+  it("keeps a lost response spent across a concurrent call and a restart", async () => {
+    const f = scoped();
+    f.transport.mockRejectedValue(new Error("unobserved response"));
+    const results = await Promise.allSettled([f.send(), f.send()]);
+    expect(results.map((r) => r.status)).toEqual(["rejected", "rejected"]);
+    expect(JSON.parse(readFileSync(f.marker, "utf8"))).toMatchObject({
+      reference: REST_78,
+      budgetConsumed: true,
+    });
+    await expect(f.send()).rejects.toThrow("attempt_unavailable");
+    expect(f.transport).toHaveBeenCalledTimes(1);
+  });
+
+  it("accepts one matching first application then stops", async () => {
+    const f = scoped();
+    await expect(f.send()).resolves.toEqual({ outcome: "success" });
+    await expect(f.send()).rejects.toThrow("attempt_unavailable");
+    expect(f.transport).toHaveBeenCalledTimes(1);
   });
 });
 
