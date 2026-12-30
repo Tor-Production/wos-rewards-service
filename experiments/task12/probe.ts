@@ -8,7 +8,8 @@ import type {
 export const ENDPOINT = "https://wos-giftcode-api.centurygame.com/api/gift_code";
 export const REFERENCE = "task12-20260918-one-pair";
 export const REPLAY_REFERENCE = "task12-20260918-already-applied-check";
-export type ExperimentReference = typeof REFERENCE | typeof REPLAY_REFERENCE;
+export const REST_78 = "wos-rest-78";
+export type ExperimentReference = typeof REFERENCE | typeof REPLAY_REFERENCE | typeof REST_78;
 export const DEADLINE_MS = 30_000;
 export interface Authorization {
   reference: ExperimentReference;
@@ -185,11 +186,15 @@ export class ExperimentalWhiteoutProvider implements WhiteoutProvider {
       a.reference !== this.reference ||
       id !== this.reference ||
       a.consent !== true ||
-      (this.reference === REFERENCE
+      (this.reference === REFERENCE || this.reference === REST_78
         ? a.unredeemed !== true
         : this.reference !== REPLAY_REFERENCE ||
           a.unredeemed !== false ||
           a.alreadyAppliedConfirmed !== true) ||
+      (this.reference === REST_78 &&
+        (a.alreadyAppliedConfirmed !== undefined ||
+          a.startsAt !== "2026-12-30T13:29:00Z" ||
+          a.cutoff !== "2026-12-30T15:00:00Z")) ||
       a.reserved !== true ||
       a.checksPassed !== true ||
       !/^[a-f0-9]{64}$/.test(this.digest) ||
