@@ -7,6 +7,8 @@ import {
   type WireRequest,
   type WireResponse,
 } from "../experiments/task12/probe";
+import { formObservation } from "../experiments/task72/readiness";
+import { dispatchOutput } from "../src/discord/delivery";
 import type { RedemptionJobBody } from "../src/domain/queue-jobs";
 import type { WhiteoutProvider } from "../src/domain/whiteout-provider";
 import {
@@ -14,6 +16,7 @@ import {
   openDistribution,
   openTdlibDistribution,
 } from "../src/operations/distribution";
+import { RUNTIME_FOOTER, summaryPage } from "../src/operations/summary";
 import { dispatchOutbox } from "../src/outbox/dispatcher";
 import { MockWhiteoutProvider } from "../src/providers";
 import { consume } from "../src/redemption/consumer";
@@ -30,14 +33,14 @@ const config = testConfig({
   redemptionMaxReeval: 0,
 });
 
-async function fanout(db: D1Database, operationId: string) {
+async function fanout(db: D1Database, operationId: string, limit = 2) {
   await expandPage(db, stamp);
   const distribution = new RecordingQueue();
   await dispatchOutbox({
     db,
     config,
     now,
-    source: { kind: "operation", operationId, limit: 2 },
+    source: { kind: "operation", operationId, limit },
     queues: { registration: new RecordingQueue(), distribution },
   });
   return distribution.bodies;
@@ -80,7 +83,7 @@ async function onePair(target = player, gift = code) {
   return job;
 }
 
-function offlineProbe(response: WireResponse | null) {
+function offlineProbe(response: WireResponse | null, approved = player) {
   // Reuse the Task 12 request builder and classifier with synthetic dependencies only.
   // Never import the driver, its private evidence, or the native transport here.
   const digest = "a".repeat(64);
@@ -92,7 +95,7 @@ function offlineProbe(response: WireResponse | null) {
   const probe = new ExperimentalWhiteoutProvider(
     {
       reference: REFERENCE,
-      ...player,
+      ...approved,
       code,
       consent: true,
       unredeemed: true,
@@ -126,6 +129,8 @@ function offlineProbe(response: WireResponse | null) {
 const success = { status: 200, body: { code: 0, msg: "SUCCESS", err_code: 20000, data: [] } };
 const received = { status: 200, body: { code: 1, msg: "RECEIVED", err_code: 40008 } };
 const contradictory = { status: 200, body: { ...success.body, err_code: 40008 } };
+const expired = { status: 200, body: { code: 1, msg: "TIME ERROR.", err_code: 40007 } };
+const invalid = { status: 200, body: { code: 1, msg: "CDK NOT FOUND.", err_code: 40014 } };
 
 // Unlike a tampered queue payload, each of these jobs matches a real local outbox row.
 it.each([
@@ -169,16 +174,40 @@ it("reads the current state after fanout and stops before dispatch on a mismatch
   expect(restarted.redeem).not.toHaveBeenCalled();
 });
 
+// A synthetic permanent error and a hold use the same D1 status.
+// Only the hold needs review.
+function held(response: WireResponse | null, stop: string) {
+  return [response, stop, "permanent_failure", "outcome_uncertain"] as const;
+}
+
 it.each([
-  [success, "success", "success"],
-  [received, "already_redeemed", "already_redeemed"],
-  [null, "transport_unresolved", "permanent_failure"],
-  [contradictory, "unknown_response", "permanent_failure"],
-  [{ status: 403, body: null }, "auth_or_challenge", "permanent_failure"],
-  [{ status: 429, body: null }, "rate_limit", "permanent_failure"],
+  [success, "success", "success", null],
+  [received, "already_redeemed", "already_redeemed", null],
+  [expired, "permanent", "permanent_failure", "code_expired"],
+  [invalid, "permanent", "permanent_failure", "code_invalid"],
+  held(null, "transport_unresolved"),
+  held(contradictory, "unknown_response"),
+  held({ status: 200, body: { ...received.body, err_code: 20000 } }, "unknown_response"),
+  held({ status: 200, body: { ...success.body, challenge: true } }, "challenge"),
+  held({ status: 200, body: "unexpected text" }, "unexpected_schema"),
+  held(
+    { status: 200, body: { code: 1, msg: "SAME TYPE EXCHANGE", err_code: 40011 } },
+    "same_type_unresolved",
+  ),
+  held(
+    { status: 200, body: { code: 1, msg: "USER INFO ERROR", err_code: 40020 } },
+    "state_rejected",
+  ),
+  held({ status: 200, body: { code: 1, msg: "TOO FREQUENT", err_code: 40019 } }, "rate_limit"),
+  held({ status: 307, body: success.body }, "redirect"),
+  held({ status: 403, body: null }, "auth_or_challenge"),
+  held({ status: 403, body: success.body }, "auth_or_challenge"),
+  held({ status: 429, body: null }, "rate_limit"),
+  held({ status: 429, body: success.body }, "rate_limit"),
+  held({ status: 503, body: success.body }, "http_unresolved"),
 ] as const)(
   "handles isolated Task 12 fixture %j as %s without replay",
-  async (response, stop, status) => {
+  async (response, stop, status, reason) => {
     const job = await onePair();
     // Same logical identity across both stores. The outbox attempt must be different.
     expect(job.job_id).toBe(prior[0]!.job_id);
@@ -197,16 +226,21 @@ it.each([
     expect(fixture.consumeMarker).toHaveBeenCalledOnce();
     expect(fixture.transport).toHaveBeenCalledOnce();
     const request = fixture.transport.mock.calls[0]![0];
-    expect(Object.fromEntries(new URLSearchParams(request.body))).toMatchObject({
-      fid: player.playerId,
-      kid: player.state,
-      cdk: code,
-    });
+    expect(request.method).toBe("POST");
+    expect(request.redirect).toBe("error");
+    // Check the serialized fields in order, including duplicates and unexpected fields.
+    // The synthetic signer is the only source of this placeholder value.
+    expect([...new URLSearchParams(request.body)]).toEqual([
+      ["sign", "b".repeat(32)],
+      ["fid", player.playerId],
+      ["cdk", code],
+      ["kid", player.state],
+      ["time", String(Math.floor(now.getTime() / 1000))],
+    ]);
     expect(fixture.probe.observation.stopReason).toBe(stop);
-    const held = status === "permanent_failure";
     const ledger = await db
       .prepare(
-        `SELECT player_id,code,status,reason_code,provider_receipt,provider_invocations,
+        `SELECT player_id,code,status,reason_code,provider_receipt,provider_invocations,retry_due_at,
               dispatch_hold_token IS NOT NULL AS held FROM redemptions`,
       )
       .all();
@@ -215,15 +249,16 @@ it.each([
         player_id: player.playerId,
         code,
         status,
-        reason_code: held ? "outcome_uncertain" : null,
+        reason_code: reason,
         provider_receipt: null,
         provider_invocations: 1,
-        held: Number(held),
+        retry_due_at: null,
+        held: Number(reason === "outcome_uncertain"),
       },
     ]);
     expect(await db.prepare("SELECT status,reason_code FROM operation_items").first()).toEqual({
       status,
-      reason_code: held ? "outcome_uncertain" : null,
+      reason_code: reason,
     });
     expect(
       await env.STAGING_DB.prepare(
@@ -234,6 +269,126 @@ it.each([
     ).toEqual({ status: "success", provider_receipt: `mock-receipt:${key}` });
   },
 );
+
+function simulatedPlayer(id: string, name: string | null, response: WireResponse | null) {
+  return { id, name, provider: offlineProbe(response, { ...player, playerId: id }) };
+}
+
+it("delivers one mixed Telegram report after Discord throttling without replaying any gift", async () => {
+  // A claim limit is a form observation only. It has no verified HTTP envelope.
+  const observeLimit = vi.fn(async () => "Claim limit reached, unable to claim.");
+  const roster = [
+    simulatedPlayer("101", "Ice_*", success),
+    simulatedPlayer("102", null, received),
+    simulatedPlayer("103", "Drift", expired),
+    { id: "104", name: "@everyone", provider: formObservation(observeLimit) },
+    simulatedPlayer("105", "Polar", null),
+  ];
+  for (const { id, name } of roster) await seedPlayer(db, id, player.state, name);
+  const event = { chat_id: "-1001234567890", message_id: "74", published_at: stamp, code };
+  const open = (post = event) => openTdlibDistribution(db, config, post, now, "bridge");
+  const operation = await open();
+  if (operation.kind !== "accepted") throw new Error("fixture not accepted");
+  const jobs = await fanout(db, operation.operationId, roster.length);
+  expect(jobs.map((job) => job.player_id).sort()).toEqual(roster.map((p) => p.id));
+  for (const job of jobs) {
+    const target = roster.find((p) => p.id === job.player_id)!;
+    await deliver(db, job, target.provider);
+  }
+  expect(observeLimit).toHaveBeenCalledOnce();
+  for (const { provider } of roster) {
+    if ("transport" in provider) expect(provider.transport).toHaveBeenCalledOnce();
+  }
+
+  // Let the real summary builder freeze the completed operation, page its
+  // snapshot and render the final message. No direct writes to outcomes or counts.
+  for (let step = 0; step < 6; step++) await summaryPage(db, stamp);
+  expect(
+    await db
+      .prepare(
+        `SELECT success_count,already_redeemed_count,permanent_failure_count,uncertain_count,
+          retry_exhausted_count,completed_count,summary_state FROM operations`,
+      )
+      .first(),
+  ).toEqual({
+    success_count: 1,
+    already_redeemed_count: 1,
+    permanent_failure_count: 1,
+    uncertain_count: 2,
+    retry_exhausted_count: 0,
+    completed_count: 5,
+    summary_state: "built",
+  });
+  const discord = vi.fn(async (_request: Request) => Response.json({ id: "740" }));
+  // Longer than the default 60 s backoff, so ignoring retry_after would send too early.
+  discord.mockResolvedValueOnce(Response.json({ retry_after: 90 }, { status: 429 }));
+  await dispatchOutput(db, config, () => now, discord);
+  expect(discord).toHaveBeenCalledOnce();
+  expect(await db.prepare("SELECT status FROM discord_output_deliveries").first("status")).toBe(
+    "pending",
+  );
+
+  // Re-delivery during the Discord backoff must not create new work.
+  expect(await open()).toEqual({ kind: "duplicate_event" });
+  expect(await open({ ...event, message_id: "75" })).toEqual({ kind: "duplicate_code" });
+  const restarted = offlineProbe(success);
+  for (const job of jobs) await deliver(db, job, restarted);
+  expect(restarted.redeem).not.toHaveBeenCalled();
+  await dispatchOutput(db, config, () => new Date(now.getTime() + 89_000), discord);
+  expect(discord).toHaveBeenCalledOnce();
+  const later = new Date(now.getTime() + 90_000);
+  await dispatchOutput(db, config, () => later, discord);
+  await dispatchOutput(db, config, () => later, discord);
+  expect(discord).toHaveBeenCalledTimes(2);
+  const requests = discord.mock.calls.map(([request]) => request);
+  for (const request of requests) {
+    expect(request.url).toBe(
+      `https://discord.com/api/v10/channels/${config.discordMvpAdminChannelId}/messages`,
+    );
+    expect(request.headers.has("authorization")).toBe(false);
+  }
+  const [first, second] = await Promise.all(requests.map((request) => request.json()));
+  expect(second).toEqual(first);
+  expect(first).toEqual({
+    allowed_mentions: { parse: [] },
+    enforce_nonce: true,
+    nonce: expect.stringMatching(/^.+$/),
+    content: [
+      "Telegram · STAGING MOCK",
+      "Code Mixed\\_Case-67",
+      "2 simulated successes; 1 failed; 2 need verification; 0 unfinished.",
+      "(part 1/1)",
+      "Ice\\_\\* — mock success",
+      "ID 102 — mock success",
+      "Drift — failed",
+      "\\@everyone — verification needed",
+      "Polar — verification needed",
+      RUNTIME_FOOTER,
+    ].join("\n"),
+  });
+  expect(
+    (await db.prepare("SELECT status,attempts FROM discord_output_deliveries").all()).results,
+  ).toEqual([{ status: "sent", attempts: 2 }]);
+  expect((await db.prepare("SELECT summary_state FROM operations").all()).results).toEqual([
+    { summary_state: "delivered" },
+  ]);
+  expect(
+    (
+      await db
+        .prepare(
+          `SELECT player_id,provider_invocations,reason_code,dispatch_hold_token IS NOT NULL AS held
+           FROM redemptions ORDER BY player_id`,
+        )
+        .all()
+    ).results,
+  ).toEqual([
+    { player_id: "101", provider_invocations: 1, reason_code: null, held: 0 },
+    { player_id: "102", provider_invocations: 1, reason_code: null, held: 0 },
+    { player_id: "103", provider_invocations: 1, reason_code: "code_expired", held: 0 },
+    { player_id: "104", provider_invocations: 1, reason_code: "outcome_uncertain", held: 1 },
+    { player_id: "105", provider_invocations: 1, reason_code: "outcome_uncertain", held: 1 },
+  ]);
+});
 
 it("rejects a duplicate while the first synthetic request is still in flight", async () => {
   const job = await onePair();

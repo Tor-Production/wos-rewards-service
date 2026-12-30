@@ -1411,3 +1411,44 @@ The local outcome was recorded as `verification_required` at 23:04:15 UTC. In-ga
 has not been independently confirmed. One of one attempts was used. There was no retry,
 lookup or second submission. The terminal handoff was retired after the attempt. The
 private claim remains closed. Neither a later post nor a new worktree renews this scope.
+
+## 20. What the offline Workers rehearsal establishes
+
+Evidence reviewed on 2026-12-29 for [#74](https://github.com/Tor-Production/wos-rewards-service/issues/74).
+The question is whether a Worker can submit a previously unused gift and confirm its
+first application. The following observations establish different parts of that flow.
+
+| Evidence | Supported conclusion | Limit |
+|---|---|---|
+| [Initial local HTTP request](#live-observation-and-shutdown) | The server returned HTTP 403. | The effect on the account and the cause of the refusal are unknown. |
+| [Postman result](#user-supplied-successful-postman-observation--2026-09-18-follow-up) | The user confirmed both SUCCESS/20000 and the reward in game for one pair. | The saved body lacks HTTP status. The local Worker test supplies a synthetic 200. |
+| [Separate HTTP check](#separate-replay-check-authorization--recorded-2026-09-18t025044z) | The client received HTTP 200 and RECEIVED/40008 for the already-applied pair. | This check observed a prior redemption. First application by the client remains unverified. |
+| Supervised Gift Code Center observations on 2026-12-29 | In a separate user-approved batch the form reported redemption for three pairs and a claim limit for two. | No API responses were captured and game mail was not independently verified. The type of limit remains unknown. |
+
+The [earlier comparison](#sanitized-observed-request-and-response-shape) found differences
+in request headers and field order. The observations do not isolate the cause of the 403.
+The [local rehearsal](../experiments/task12/README.md#local-one-player-rehearsal) checks the
+historical probe's serialized form fields with a placeholder signer, response classification
+and durable accounting in the Workers runtime. It never runs the Node transport. The
+[mixed report](../experiments/task12/README.md#mixed-telegram-report) tests retrying Discord
+delivery independently of the game attempt. Neither test measures remote connectivity,
+accepted credentials, server quotas or upstream replay safety.
+
+### Before a live service test
+
+1. Record the operator's authorization and versioned contract under
+   [§4](#4-required-authorization-and-evidence-before-adding-a-real-provider) for
+   [#20](https://github.com/Tor-Production/wos-rewards-service/issues/20). The
+   [support response](#18-operator-support-evidence--2026-09-19) leaves both open.
+   Confirm the permitted client, authentication, limits, response meanings, idempotency
+   or reconciliation mechanism and the conditions that prove non-application.
+2. Obtain separate approval for the precise provider implementation in
+   [#21](https://github.com/Tor-Production/wos-rewards-service/issues/21), then validate
+   that revision with isolated test data. Keep the service on its mock provider.
+3. A later live test needs its own recorded approval, environment, time window and request
+   budget. A first-application test requires a previously unused pair, a durable claim before
+   dispatch and independent reward verification. A lost or ambiguous response ends that
+   attempt. Neither a browser fallback nor another submission can resolve the uncertainty.
+
+This review grants no request budget. It leaves the supervised #72 scope, prior attempts
+and production requirements unchanged.

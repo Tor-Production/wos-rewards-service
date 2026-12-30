@@ -67,6 +67,7 @@ The provider decision is a large evidence record. Load only the sections relevan
 
 | Task | Sections |
 |---|---|
+| Compare Postman, local HTTP and supervised form results | [Evidence and remaining requirements](whiteout-provider-decision.md#20-what-the-offline-workers-rehearsal-establishes) and the [offline Workers and Discord tests](../experiments/task12/README.md#mixed-telegram-report). |
 | Prepare the next gift after WOS2027 (#72) | [Separate single-use scope](whiteout-provider-decision.md#next-gift-after-wos2027-72) and [local operator procedure](../experiments/task72/README.md). |
 | Check current provider status or permission | [§1 current status](whiteout-provider-decision.md#1-current-status), [§4 required authorization](whiteout-provider-decision.md#4-required-authorization-and-evidence-before-adding-a-real-provider), [§5 acceptance](whiteout-provider-decision.md#5-acceptance-criteria-for-a-production-provider), and [§8 prohibitions](whiteout-provider-decision.md#8-explicit-prohibition-statement). |
 | Change or validate mock behavior | [§3 mock behavior](whiteout-provider-decision.md#3-mockwhiteoutprovider-behaviour) plus the provider interface/state-machine sections that own the changed code. |

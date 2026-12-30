@@ -15,6 +15,7 @@
     "cf-typegen:check": "wrangler types ./worker-configuration.d.ts --env staging --check",
     "typecheck": "npm run cf-typegen:check && tsc --noEmit -p tsconfig.json && tsc --noEmit -p test/tsconfig.json && tsc --noEmit -p companion/tsconfig.json",
     "test:worker": "vitest run --config vitest.config.ts",
+    "test:rehearsal": "npm run test:worker -- test/redemption-rehearsal.test.ts test/telegram-summary.test.ts",
     "test:companion": "vitest run --config companion/vitest.config.ts",
     "test:tdlib-pilot": "vitest run --config vitest.tdlib-pilot.config.ts",
     "test:tdlib-live": "vitest run --config vitest.tdlib-live.config.ts",

@@ -54,26 +54,59 @@ header shape and must not be rewritten to describe the updated request.
 
 ## Local one-player rehearsal
 
-Run `npm run test:worker -- test/redemption-rehearsal.test.ts` from the repository root.
+Run `npm run test:rehearsal` from the repository root. This runs the response and Telegram
+report tests in local Workers. The full Worker suite also runs them.
 The Workers test imports the existing probe with an in-memory transport, a dummy signature and
 synthetic inputs. It never loads the live driver or reads a private authorization file. The
 historical [Postman confirmation and follow-up](../../docs/whiteout-provider-decision.md#17-task-15-consolidated-observed-contract-and-evidence-matrix--2026-09-18)
 supply the two positive response examples. The HTTP status for the Postman body is simulated.
 
-Each scenario starts with two fresh local D1 databases. The first records a mock Telegram
-distribution for two synthetic players. The second runs a single-player distribution. The
+Each probe scenario starts with two fresh local D1 databases. The first records a mock Telegram
+distribution for two synthetic players. The second runs an independent distribution. The
 consumer rejects altered payloads and stale queue attempts. A valid job for another player,
 a change in code casing, or a state change after fanout reaches the probe's scope check and
 stops before the attempt marker or transport. The consumer conservatively holds the exception
 for verification. A fresh provider receives duplicate deliveries so its in-memory state cannot
 hide a replay. The tests check calls directly as well as the stored results.
 
-| Simulated response                                           | Expected local result                               |
-| ------------------------------------------------------------ | --------------------------------------------------- |
-| SUCCESS / 20000                                              | Success, with no receipt copied from the simulation |
-| RECEIVED / 40008                                             | Already redeemed, stored with its own status        |
-| Lost response, HTTP 403 or 429, contradictory success fields | Held for verification, with no automatic retry      |
-| Explicitly retryable mock failure at the one-call limit      | Retry budget exhausted                              |
+| Simulated response                                          | Expected local result                                     |
+| ----------------------------------------------------------- | --------------------------------------------------------- |
+| SUCCESS / 20000                                             | Success, with no receipt copied from the simulation       |
+| RECEIVED / 40008                                            | Already redeemed, stored with its own status              |
+| TIME ERROR / 40007 or CDK NOT FOUND / 40014                 | Permanent `code_expired` or `code_invalid` in the fixture |
+| SAME TYPE EXCHANGE, USER INFO ERROR or TOO FREQUENT         | Held for verification without a retry                     |
+| Lost reply, malformed body, challenge or conflicting fields | Held for verification, with no automatic retry            |
+| HTTP 307, 403, 429 or 503                                   | Held even if the body looks successful                    |
+| Explicitly retryable mock failure at the one-call limit     | Retry budget exhausted                                    |
+
+The expiry and invalid-code examples come from historical community fixtures. Their local
+classification does not establish how the game handles those conditions. Each test checks
+the number of simulated submissions, a fresh consumer delivery, the stored reason, the
+verification hold and the absence of a scheduled retry.
+
+## Mixed Telegram report
+
+The [mixed test](../../test/redemption-rehearsal.test.ts) opens a synthetic Telegram
+distribution for five players. It runs fanout, the outbox, the consumer, the frozen summary
+and Discord delivery. An injected in-memory transport captures the exact Discord request.
+
+| Simulated player | Input                            | Local report                                               |
+| ---------------- | -------------------------------- | ---------------------------------------------------------- |
+| 101              | New success                      | Mock success                                               |
+| 102              | Already received                 | Mock success, with a separate already-redeemed count in D1 |
+| 103              | Expired fixture                  | Failed                                                     |
+| 104              | Claim limit observed on the form | Verification needed                                        |
+| 105              | Lost response                    | Verification needed                                        |
+
+The form case uses the existing observation mapper with a synthetic callback. The website's
+claim-limit message does not establish an API error number, a rate limit or prior redemption.
+The report therefore shows two simulated successes, one failure and two cases for review.
+It escapes names and codes, disables mentions and identifies the simulation in every part.
+
+The simulated Discord receiver initially returns HTTP 429. After the delay it accepts one
+report with the same content and nonce. A repeated Telegram event, another post with the
+same code and redelivered jobs cannot start a second distribution or invoke a provider again.
+The separate chunking tests cover capped and empty reports.
 
 The test does not connect either database to a remote Worker, send a Discord message or redeem
 a gift. A local grant limit cannot establish upstream replay safety or bound all network requests.
