@@ -76,8 +76,9 @@ value can round to a recognized status during JSON parsing and give a false resu
 An unresolved response consumes the attempt. The tests do not exercise TLS, live signing
 or the game's acceptance of a new code.
 
-The transport and test changes alter the local harness digest. Historical digests and
-consumed authorizations remain tied to their original revisions.
+The harness digest includes the [shared serializer and envelope checks](../../src/providers/observed-envelope.ts)
+used by the [local Telegram distribution tests](../../docs/telegram-rest-staging.md).
+Historical digests and consumed authorizations remain tied to their original revisions.
 
 ## Local one-player rehearsal
 

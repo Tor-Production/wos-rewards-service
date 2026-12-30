@@ -1,33 +1,6 @@
 import { request } from "node:https";
+import { parseEnvelope } from "../../src/providers/observed-envelope.js";
 import { ENDPOINT, ExperimentStop, type WireRequest, type WireResponse } from "./probe.js";
-
-function parseEnvelope(bytes: Buffer): unknown {
-  const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-  const envelope: unknown = JSON.parse(text);
-  if (typeof envelope !== "object" || envelope === null || Array.isArray(envelope)) return null;
-
-  // JSON.parse keeps the last duplicate key, potentially replacing a failure with success.
-  // Count top-level members in the validated JSON, skipping strings and nested values.
-  // Comparing counts also catches equivalent spellings such as "code" and "\u0063ode".
-  let depth = 0;
-  let members = 0;
-  for (const match of text.matchAll(/("(?:[^"\\]|\\.)*")(\s*:\s*)?|[{}[\]]/g)) {
-    const [token, quoted, separator] = match;
-    if (token === "{" || token === "[") depth++;
-    else if (token === "}" || token === "]") depth--;
-    else if (quoted && separator && depth === 1) {
-      members++;
-      const key: unknown = JSON.parse(quoted);
-      if (key === "code" || key === "err_code") {
-        // JSON.parse can round 1e-400 to 0 or a fraction to a known error code.
-        // Check the actual status token before interpreting the parsed number.
-        const value = text.slice(match.index + token.length);
-        if (!/^-?\d+\s*[,}]/.test(value)) return null;
-      }
-    }
-  }
-  return members === Object.keys(envelope).length ? envelope : null;
-}
 
 // Native HTTPS performs no redirect handling, SDK retry, cookie persistence, or authentication.
 export function onePost(input: WireRequest): Promise<WireResponse> {

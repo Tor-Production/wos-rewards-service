@@ -15,6 +15,7 @@ const ROOT = "C:/Users/morta/AppData/Local/wos-rewards-service/task12-20260918";
 export const SOURCE =
   "https://raw.githubusercontent.com/justncodes/wos-giftcode/4356d49368ecda16f4a0f0028de75a296da9dc9b/redeem_codes.py";
 const files = [
+  "../../src/providers/observed-envelope.ts",
   "probe.ts",
   "transport.ts",
   "driver.ts",

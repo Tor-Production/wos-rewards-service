@@ -25,5 +25,6 @@ declare namespace Cloudflare {
     MVP_UPGRADE_DB: D1Database;
     /** The migrations read from `migrations/` by `vitest.config.ts`. */
     TEST_MIGRATIONS: import("cloudflare:test").D1Migration[];
+    TEST_REST_MIGRATIONS: import("cloudflare:test").D1Migration[];
   }
 }

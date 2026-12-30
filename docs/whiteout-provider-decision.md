@@ -1519,3 +1519,18 @@ or its files. The old form result for another account is independent.
 
 This confirms the observed request shape worked once for this client. It supplies no
 service-wide quota, guarantee about a lost reply, or permission for additional players.
+
+## 23. Isolated Telegram distribution for #21
+
+On 2026-12-30 UTC the maintainer requested work on automatic REST distribution for new
+`@wosrewards` codes after [#79](https://github.com/Tor-Production/wos-rewards-service/pull/79).
+The [local workflow](telegram-rest-staging.md) uses an injected `WhiteoutProvider` test
+double and recording Discord transport. It shares the experimental client's serialization
+and response checks. The service holds uncertain results and never repeats a submission.
+No game endpoint, signer or live transport is configured for this workflow.
+
+The §22 claim remains spent. The decision about adopting the observed contract for service
+use is open in [#20](https://github.com/Tor-Production/wos-rewards-service/issues/20).
+The limits in the proposed first window are local safety bounds. They do not establish
+the operator's limits or extend authorization to registered players. Sections 4 and 5
+remain in force. This change makes no deployment, live request or change of runtime mode.

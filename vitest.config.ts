@@ -9,6 +9,7 @@ export default defineConfig(async () => {
   // The path is relative to the working directory, which is the repository root when
   // `npm test` runs — the same assumption `wrangler.configPath` below already makes.
   const migrations = await readD1Migrations("./migrations");
+  const restMigrations = await readD1Migrations("./rest-migrations");
   let redirectTargetCalls = 0;
   const nativeFeed = JSON.stringify({
     maintainedBy: "synthetic fixture",
@@ -79,6 +80,7 @@ export default defineConfig(async () => {
           // Worker can see it. `test/env.d.ts` declares its type.
           bindings: {
             TEST_MIGRATIONS: migrations,
+            TEST_REST_MIGRATIONS: restMigrations,
             // Synthetic local test input; unusable as a real credential.
             INGESTION_SHARED_SECRET: "test-only-not-a-secret",
             // The deployed staging environment may enable real Discord delivery under an

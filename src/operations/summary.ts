@@ -1,5 +1,6 @@
 import { contentHash, deliveryId, nonceFor } from "../ingest/identity";
 import { renderDisplayLabel } from "../ingest/sanitize";
+import { isGiftCode } from "../manual-code/transport";
 import { progress, rotation, freeze, mutableOperation, terminalStatuses } from "../runtime/db";
 
 export const RUNTIME_FOOTER =
@@ -11,12 +12,14 @@ interface Context {
   playerId?: string;
   code?: string;
   telegramMock?: boolean;
+  telegramRest?: true;
   maxLength: number;
   maxChunks: number;
 }
 interface Operation {
   operation_id: string;
   type: string;
+  trigger_ref: string;
   state: string;
   summary_state: string;
   summary_context: string | null;
@@ -90,7 +93,13 @@ function line(row: Row, ctx: Context, capacity = 160): string {
     : ctx.telegramMock && row.has_code_label
       ? row.code
       : safeCode(row.code);
-  const success = ctx.telegramMock ? "mock success" : "applied";
+  const success = ctx.telegramRest
+    ? row.status === "already_redeemed"
+      ? "already redeemed"
+      : "API success"
+    : ctx.telegramMock
+      ? "mock success"
+      : "applied";
   const status =
     row.reason_code === "outcome_uncertain"
       ? "verification needed"
@@ -107,6 +116,17 @@ function header(op: Operation, ctx: Context): string {
   const applied = (op.success_count ?? 0) + (op.already_redeemed_count ?? 0);
   const failed = (op.permanent_failure_count ?? 0) + (op.retry_exhausted_count ?? 0);
   const unfinished = op.expected_count - (op.completed_count ?? 0);
+  if (ctx.telegramRest) {
+    // Only validated gift-code characters are allowed here. Inline code keeps all
+    // 64 characters copyable without doubling underscores in the chunk budget.
+    const successes = op.success_count ?? 0;
+    const uncertain = op.uncertain_count ?? 0;
+    return (
+      `Telegram · REST (staging)\nCode \`${ctx.code}\`\n` +
+      `${successes} API success${successes === 1 ? "" : "es"}, ${op.already_redeemed_count ?? 0} already redeemed, ` +
+      `${failed} failed, ${uncertain} need${uncertain === 1 ? "s" : ""} verification, ${unfinished} unfinished.\n`
+    );
+  }
   const title = ctx.code ? `Code ${safeCode(ctx.code)}` : short(ctx.label ?? "Registration", 48);
   const result = ctx.telegramMock
     ? `${applied} simulated success${applied === 1 ? "" : "es"}`
@@ -137,6 +157,12 @@ export async function summaryPage(db: D1Database, now: string): Promise<void> {
   const ctx = JSON.parse(op.summary_context!) as Context;
   if (
     ctx.version !== 1 ||
+    (ctx.telegramRest !== undefined &&
+      (ctx.telegramRest !== true ||
+        ctx.telegramMock ||
+        op.type !== "code_distribution_run" ||
+        !isGiftCode(ctx.code) ||
+        ctx.code !== op.trigger_ref)) ||
     !/^\d{1,20}$/.test(ctx.channelId) ||
     ctx.maxLength < 500 ||
     ctx.maxLength > 2000
@@ -159,13 +185,20 @@ export async function summaryPage(db: D1Database, now: string): Promise<void> {
     ).results;
     const sealed = await Promise.all(
       rows.map(async (row) => {
-        const status =
-          row.status === "pending" || row.status === "in_progress" ? "still_pending" : row.status;
+        // Recovery can freeze a run after process loss before the expired
+        // dispatch hold is reconciled. The in-flight player may have received
+        // a reward. Keep that player distinct from the unsent queue backlog.
+        const interrupted = ctx.telegramRest && row.status === "in_progress";
+        const status = interrupted
+          ? "permanent_failure"
+          : row.status === "pending" || row.status === "in_progress"
+            ? "still_pending"
+            : row.status;
         return {
           source_id: row.source_id,
           player_id: row.player_id,
           status,
-          reason_code: row.reason_code,
+          reason_code: interrupted ? "outcome_uncertain" : row.reason_code,
           display_label: row.source_id ? null : renderDisplayLabel(row.display_name, row.player_id),
           code_label: safeCode(row.code),
           sort_key: `${ranks[status]}|${row.player_id}|${await contentHash(row.code)}`,
