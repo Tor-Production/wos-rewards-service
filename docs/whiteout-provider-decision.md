@@ -1361,6 +1361,12 @@ other player, deployment or service enablement is included. The browser is separ
 the recorder. One confirmation is the limit on our actions. Internal network behavior of
 the site is not observable here. No lost, uncertain or rejected result allows another try.
 
+**Closed on 2026-12-30 UTC.** [Post 499](https://t.me/wosrewards/499) was the first eligible
+announcement. Main staging recorded four simulated successes and one Discord delivery.
+The single authorized confirmation in the Gift Code Center returned a redemption message
+at 06:52 UTC. The local claim is spent and both watches stopped. In-game mail remains
+unverified. This form result provides no evidence of a direct request by the API client.
+
 ## 19. One new Telegram code for a separate account (#69)
 
 On 2026-12-27 the maintainer explicitly approved **one** real submission of the next new
@@ -1469,5 +1475,5 @@ rule for determining whether a lost response applied a reward. The service provi
 experimental provider with a [loopback HTTP server](../experiments/task12/README.md#local-http-integration).
 This verifies request serialization, response handling and the single-use claim across a
 socket. It supplies no live first-application evidence. The two §16 budgets remain spent,
-and the [#72 form attempt](#next-gift-after-wos2027-72) has its own scope. No additional
+and the [#72 form attempt](#next-gift-after-wos2027-72) is closed. No additional
 attempt, fallback submission, automatic retry or change to the deployed provider is included.

@@ -64,6 +64,8 @@ using the same marker must stop before opening a socket.
 Any status other than 200 ends the request at the headers. This preserves a 403, 429 or
 503 even when the body is oversized or incomplete. For HTTP 200, the client accepts only
 a complete UTF-8 JSON object of at most 16,384 bytes with unique top-level keys.
+The top-level status fields must use integer literals. A fractional or exponential
+value can round to a recognized status during JSON parsing and give a false result.
 An unresolved response consumes the attempt. The tests do not exercise TLS, live signing
 or the game's acceptance of a new code.
 

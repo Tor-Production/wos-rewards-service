@@ -11,10 +11,20 @@ function parseEnvelope(bytes: Buffer): unknown {
   // Comparing counts also catches equivalent spellings such as "code" and "\u0063ode".
   let depth = 0;
   let members = 0;
-  for (const [token] of text.matchAll(/"(?:[^"\\]|\\.)*"|[{}[\]:]/g)) {
+  for (const match of text.matchAll(/("(?:[^"\\]|\\.)*")(\s*:\s*)?|[{}[\]]/g)) {
+    const [token, quoted, separator] = match;
     if (token === "{" || token === "[") depth++;
     else if (token === "}" || token === "]") depth--;
-    else if (token === ":" && depth === 1) members++;
+    else if (quoted && separator && depth === 1) {
+      members++;
+      const key: unknown = JSON.parse(quoted);
+      if (key === "code" || key === "err_code") {
+        // JSON.parse can round 1e-400 to 0 or a fraction to a known error code.
+        // Check the actual status token before interpreting the parsed number.
+        const value = text.slice(match.index + token.length);
+        if (!/^-?\d+\s*[,}]/.test(value)) return null;
+      }
+    }
   }
   return members === Object.keys(envelope).length ? envelope : null;
 }
