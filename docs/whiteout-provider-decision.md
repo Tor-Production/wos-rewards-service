@@ -1501,3 +1501,21 @@ The operator's limits, replay safety and failure semantics remain unknown. Stop 
 failure and keep an uncertain outcome unresolved. Record the allowlisted API observation
 separately from confirmation in game mail. No change to the prior budgets, service provider,
 staging, production or deployment is included.
+
+### Direct REST result and shutdown
+
+The driver at `49ea5d0` used the reviewed transport from [#77](https://github.com/Tor-Production/wos-rewards-service/pull/77).
+Before dispatch, strict compilation and all 86 probe tests passed. The offline default
+performed no request. The harness SHA-256 for that revision, computed in the §16 file order,
+was `163c248454d2c5ea35b38d3e2c8ea612f700de17c184be63a9066053bac94a28`.
+
+The client dispatched **one** POST at 2026-12-30T13:31:25.246Z and finished at
+13:31:25.922Z. HTTP 200 returned `code: 0`, `msg: SUCCESS`, `err_code: 20000`.
+This is a direct first-application success reported by the API for the approved pair.
+In-game mail has not been independently verified. The client made no retry, follow-up
+request or form submission. The attempt marker, evidence and disable latch agree.
+The temporary live entry point was removed after the attempt. Never reuse the reference
+or its files. The old form result for another account is independent.
+
+This confirms the observed request shape worked once for this client. It supplies no
+service-wide quota, guarantee about a lost reply, or permission for additional players.

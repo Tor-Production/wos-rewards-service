@@ -53,6 +53,13 @@ The fixed headers and form order match the inspected user-supplied Postman colle
 there is no header rotation or challenge handling. Prior live evidence pins the original
 header shape and must not be rewritten to describe the updated request.
 
+## Completed first application
+
+The [separate #78 test](../../docs/whiteout-provider-decision.md#22-single-direct-rest-submission-for-78)
+returned HTTP 200 and SUCCESS/20000 once via the direct client. The new claim is spent.
+Its temporary live command was retired. The remaining scope tests use synthetic data,
+a fake signer and an injected transport. Never reuse a claim to check in-game mail.
+
 ## Local HTTP integration
 
 `npm run test:probe` includes the [loopback cases](probe.test.ts). Each creates a temporary

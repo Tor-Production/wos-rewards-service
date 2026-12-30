@@ -7,7 +7,6 @@ import {
   ExperimentalWhiteoutProvider,
   REFERENCE,
   REPLAY_REFERENCE,
-  REST_78,
   type Authorization,
 } from "./probe.js";
 import { onePost } from "./transport.js";
@@ -35,28 +34,19 @@ async function main(): Promise<void> {
     console.log(digest());
     return;
   }
-  const rest78 = args[0] === "--live-78";
-  if (args.length !== 1 || (!rest78 && args[0] !== "--live" && args[0] !== "--live-replay")) {
+  if (args.length !== 1 || (args[0] !== "--live" && args[0] !== "--live-replay")) {
     console.log(
       "Offline default: no request. Explicit --live and a recorded authorization are required.",
     );
     return;
   }
   const replay = args[0] === "--live-replay";
-  const reference = rest78 ? REST_78 : replay ? REPLAY_REFERENCE : REFERENCE;
-  const root = rest78
-    ? "C:/Users/morta/AppData/Local/wos-rewards-service/rest-78"
-    : replay
-      ? `${ROOT}-replay-check`
-      : ROOT;
+  const reference = replay ? REPLAY_REFERENCE : REFERENCE;
+  const root = replay ? `${ROOT}-replay-check` : ROOT;
   const marker = `${root}/attempt.json`,
     disabled = `${root}/disabled.json`;
   // No path/run-id override; all invocations and worktrees share the same permanent budget.
-  if (
-    existsSync(marker) ||
-    existsSync(disabled) ||
-    (rest78 && existsSync(`${root}/evidence.json`))
-  ) {
+  if (existsSync(marker) || existsSync(disabled)) {
     console.log("Task 12 is already consumed or disabled; no request.");
     return;
   }
@@ -65,16 +55,7 @@ async function main(): Promise<void> {
   let sourceDigest: string | undefined;
   let harnessDigest: string | undefined;
   try {
-    const raw = readFileSync(`${root}/authorization.json`, "utf8");
-    if (
-      rest78 &&
-      (process.platform !== "win32" ||
-        createHash("sha256").update(raw).digest("hex") !==
-          readFileSync(`${root}/authorization.sha256`, "utf8"))
-    ) {
-      throw new Error("guard_rejected");
-    }
-    const a = JSON.parse(raw) as Authorization;
+    const a = JSON.parse(readFileSync(`${root}/authorization.json`, "utf8")) as Authorization;
     if (replay) {
       const original = JSON.parse(
         readFileSync(`${ROOT}/authorization.json`, "utf8"),
