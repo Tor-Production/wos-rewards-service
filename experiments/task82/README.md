@@ -7,6 +7,9 @@ records the times and limits of the evidence. A staging mock summary cannot conf
 an in-game reward. The watcher exited and the stop marker is present. The approval
 is spent, including on other machines and in Cloudflare.
 
+On 2027-01-02 the player confirmed receipt of the reward in the game. The reason
+for the original `uncertain` classification is unknown. Keep both observations.
+
 ## Read-only status
 
 After `npm run rest-82:build`, run `node dist/task82/driver.mjs --status` to check

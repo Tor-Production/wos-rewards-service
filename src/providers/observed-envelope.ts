@@ -99,6 +99,9 @@ const messages = new Set([
   "RECHARGE_MONEY_VIP ERROR",
   "role not exist",
 ]);
+export function isObservedMessage(value: unknown): value is string {
+  return typeof value === "string" && messages.has(value);
+}
 export function classify(response: WireResponse): {
   fields: ObservedFields;
   result: RedeemResult | string;
@@ -123,7 +126,7 @@ export function classify(response: WireResponse): {
   if (Number.isSafeInteger(row.code)) fields.code = row.code as number;
   if (Number.isSafeInteger(row.err_code)) fields.err_code = row.err_code as number;
   const msg = typeof row.msg === "string" ? row.msg.replace(/\.+$/, "") : "";
-  if (messages.has(msg)) fields.msg = msg;
+  if (isObservedMessage(msg)) fields.msg = msg;
   if (httpFailure) return { fields, result: httpFailure };
   if (/captcha|challenge/i.test(msg) || Object.keys(row).some((k) => /captcha|challenge/i.test(k)))
     return { fields, result: "challenge" };

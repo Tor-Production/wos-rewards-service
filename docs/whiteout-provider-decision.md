@@ -1610,3 +1610,16 @@ was retired in [#83](https://github.com/Tor-Production/wos-rewards-service/pull/
 The maintainer chose to leave Cloudflare staging unchanged and close #82. Keep the
 original records intact. No replay, fallback, replacement code or transfer of this
 approval to a hosted worker is permitted.
+
+### Player confirmation on 2027-01-02
+
+The player subsequently confirmed receipt of the `Bye2026` reward in the game.
+This resolves the question of delivery for this one account. The local result remains
+`uncertain`. There is no record of the HTTP status, response fields or cause of that
+classification. No retrospective API success, failure or timing beyond the recorded
+timestamps can be inferred. The single reservation remains spent.
+
+The [isolated diagnostic record](telegram-rest-staging.md#inspect-an-attempt) introduced
+for [#84](https://github.com/Tor-Production/wos-rewards-service/issues/84) keeps future
+player confirmations separate from API evidence. This change allows local validation
+only and grants no additional requests or rollout.

@@ -1,83 +1,27 @@
-import { applyD1Migrations, reset } from "cloudflare:test";
-import { env } from "cloudflare:workers";
 import { beforeEach, expect, it, vi } from "vitest";
 import { telegramChannel } from "../src/discovery/telegram-bridge";
 import { RUNTIME_FOOTER } from "../src/operations/summary";
-import { createRestSigner } from "../src/telegram-rest/provider";
 import hosted from "../src/tdlib-live";
 import { createTelegramRestService } from "../src/telegram-rest/service";
-import { FIXTURE_NOW, RecordingQueue, seedCodes, seedPlayer, testConfig } from "./support/fixtures";
+import { seedCodes } from "./support/fixtures";
+import {
+  after,
+  delivery,
+  diagnostics,
+  first,
+  grant,
+  ledger,
+  post,
+  received,
+  registry,
+  resetRestFixture,
+  second,
+  setup,
+  start,
+  success,
+} from "./support/telegram-rest";
 
-const registry = env.STAGING_DB;
-const ledger = env.PHASE4_DB;
-const start = FIXTURE_NOW.getTime();
-const after = FIXTURE_NOW.toISOString().replace(".000Z", "Z");
-const post = {
-  chat_id: telegramChannel,
-  message_id: "501",
-  code: "MiXeD_21",
-  published_at: new Date(start + 1000).toISOString(),
-};
-const first = "123456789",
-  second = "987654321";
-const success = { code: 0, msg: "SUCCESS", err_code: 20000, data: [] };
-const received = { code: 1, msg: "RECEIVED", err_code: 40008 };
-const delivery = (body: unknown) => ({ body, ack: vi.fn(), retry: vi.fn() });
-
-async function grant(id: string, state: string, name: string) {
-  await seedPlayer(registry, id, state, name);
-  await ledger
-    .prepare("INSERT INTO rest_grants(player_id,state) VALUES(?1,?2)")
-    .bind(id, state)
-    .run();
-}
-beforeEach(async () => {
-  await reset();
-  await applyD1Migrations(registry, env.TEST_MIGRATIONS);
-  await applyD1Migrations(ledger, [...env.TEST_MIGRATIONS, ...env.TEST_REST_MIGRATIONS]);
-  await grant(first, "123", "One @everyone");
-  await grant(second, "234", "Two");
-  await seedPlayer(registry, "111", "345", "Unapproved");
-});
-
-async function setup(limit = 4) {
-  let t = start + 2000;
-  const now = () => new Date(t);
-  await ledger
-    .prepare("INSERT INTO rest_window(singleton,starts_at,ends_ms,max_requests) VALUES(1,?1,?2,?3)")
-    .bind(after, start + 3600000, limit)
-    .run();
-  const distribution = new RecordingQueue();
-  const messages: { content: string; allowed_mentions: unknown; nonce: string }[] = [];
-  const discord = vi.fn(async (request: Request) => {
-    messages.push(await request.json());
-    return Response.json({ id: "123456789" });
-  });
-  const send = vi.fn(async (_: Request) => Response.json(success));
-  // Exercise the actual provider after D1 admission, without network access.
-  const client = { sign: vi.fn(createRestSigner("synthetic-test-only")), send };
-  const config = testConfig({ discordDeliveryEnabled: true });
-  const input = { config, registry, ledger, after, distribution, now, client, discord };
-  const service = await createTelegramRestService(input);
-  async function ready() {
-    expect(await service.acceptTelegram(post, after)).toBe("accepted");
-    await service.scheduled();
-    expect(distribution.bodies).toHaveLength(1);
-    return distribution.bodies[0]!;
-  }
-  return {
-    input,
-    service,
-    send,
-    discord,
-    distribution,
-    messages,
-    ready,
-    advance: (ms = 60000) => {
-      t += ms;
-    },
-  };
-}
+beforeEach(resetRestFixture);
 
 it("routes one fresh post to consenting registrations and one admin summary across restarts", async () => {
   const f = await setup();
@@ -128,6 +72,33 @@ it("routes one fresh post to consenting registrations and one admin summary acro
   expect(
     (await ledger.prepare("SELECT outcome FROM rest_attempts ORDER BY player_id").all()).results,
   ).toEqual([{ outcome: "success" }, { outcome: "already_redeemed" }]);
+  expect(await diagnostics()).toEqual([
+    expect.objectContaining({
+      attempt_id: job.attempt_id,
+      phase: "validation",
+      http_status: 200,
+      api_code: 0,
+      err_code: 20000,
+      api_msg: "SUCCESS",
+      reason: "success",
+      outcome: "success",
+    }),
+    expect.objectContaining({
+      attempt_id: next.attempt_id,
+      phase: "validation",
+      http_status: 200,
+      api_code: 1,
+      err_code: 40008,
+      api_msg: "RECEIVED",
+      reason: "already_redeemed",
+      outcome: "already_redeemed",
+    }),
+  ]);
+  expect(
+    await registry
+      .prepare("SELECT 1 FROM sqlite_master WHERE name='rest_attempt_diagnostics'")
+      .first(),
+  ).toBeNull();
 });
 
 it("excludes historical, duplicate, edited, future and wrong-channel messages and freezes the roster", async () => {
@@ -222,65 +193,6 @@ it("does not spend an attempt on a substituted job, changed registration or revo
   expect(await ledger.prepare("SELECT 1 FROM rest_attempts").first()).toBeNull();
 });
 
-it.each([
-  "lost",
-  "challenge",
-  "nested",
-  "extra",
-  "rate",
-  "oversized",
-  "rounded",
-  "unknown",
-  "invalid",
-  "redirect",
-  "truncated",
-  "auth",
-])("holds %s after one POST, reports it and never retries", async (kind) => {
-  const f = await setup();
-  f.send.mockImplementation(async () => {
-    if (kind === "lost") throw Error("lost response");
-    if (kind === "challenge") return Response.json({ ...success, challenge: true });
-    if (kind === "nested") return Response.json({ ...success, data: [{ challenge: true }] });
-    if (kind === "extra") return Response.json({ ...success, action: "verify" });
-    if (kind === "rate") return Response.json(success, { status: 429 });
-    if (kind === "auth") return Response.json(success, { status: 403 });
-    if (kind === "redirect")
-      return Response.json(success, {
-        status: 307,
-        headers: { location: "https://redirect.invalid" },
-      });
-    if (kind === "truncated")
-      return new Response(
-        new ReadableStream<Uint8Array>({
-          start(controller) {
-            controller.enqueue(new TextEncoder().encode(JSON.stringify(success)));
-          },
-          pull(controller) {
-            controller.error(Error("lost response"));
-          },
-        }),
-      );
-    if (kind === "oversized") return new Response(JSON.stringify(success).padEnd(17000));
-    if (kind === "rounded") return new Response('{"code":1e-400,"msg":"SUCCESS","err_code":20000}');
-    if (kind === "invalid")
-      return Response.json({ code: 1, msg: "CDK NOT FOUND", err_code: 40014 });
-    return Response.json({ msg: "other" });
-  });
-  const job = await f.ready();
-  await Promise.all([f.service.consume(delivery(job)), f.service.consume(delivery(job))]);
-  f.advance(180000);
-  const restarted = await createTelegramRestService(f.input);
-  await restarted.consume(delivery(job));
-  for (let i = 0; i < 9; i++) await restarted.scheduled();
-  expect(f.send).toHaveBeenCalledOnce();
-  expect(await ledger.prepare("SELECT outcome FROM rest_attempts").first()).toEqual({
-    outcome: "unresolved",
-  });
-  expect(f.discord).toHaveBeenCalledOnce();
-  expect(f.messages[0]?.content).toContain("1 needs verification, 1 unfinished");
-  expect(f.messages[0]?.content).not.toContain("lost response");
-});
-
 it("a repeated roster import cannot reinstate a revoked grant for queued work", async () => {
   const f = await setup();
   const job = await f.ready();
@@ -311,12 +223,32 @@ it("keeps the reservation across a signer failure, restart and redelivery", asyn
   });
   expect(f.messages[0]?.content).toContain("1 needs verification, 1 unfinished");
   expect(f.messages[0]?.content).not.toContain("synthetic failure");
+  expect(await diagnostics()).toEqual([
+    expect.objectContaining({
+      phase: "signing",
+      reason: "signing_failed",
+      http_status: null,
+      outcome: "unresolved",
+    }),
+  ]);
 });
 
 it("cannot replace an unresolved reservation with a fabricated successful result", async () => {
   const f = await setup();
   f.send.mockRejectedValueOnce(Error("lost reply"));
   await f.service.consume(delivery(await f.ready()));
+  await expect(
+    ledger
+      .prepare(
+        `INSERT OR REPLACE INTO rest_attempts(player_id,code,operation_id,reserved_ms,attempt_id)
+      SELECT ?1,code,operation_id,reserved_ms,attempt_id FROM rest_attempts`,
+      )
+      .bind(second)
+      .run(),
+  ).rejects.toThrow();
+  expect(await ledger.prepare("SELECT player_id FROM rest_attempts").first("player_id")).toBe(
+    first,
+  );
   await expect(
     ledger
       .prepare(
@@ -407,6 +339,16 @@ it("seals a crash after reservation separately from an unsent player and refuses
   expect(f.messages[0]?.content).toContain("1 needs verification, 1 unfinished");
   expect(f.messages[0]?.content).toContain("One \\@everyone — verification needed");
   expect(f.messages[0]?.content).toContain("Two — unfinished");
+  expect(await diagnostics()).toEqual([
+    expect.objectContaining({
+      phase: "reserved",
+      reason: "interrupted",
+      observed_ms: start + 2000,
+      elapsed_ms: 0,
+      http_status: null,
+      outcome: "unresolved",
+    }),
+  ]);
 });
 
 it("rejects a short budget without partial fanout and cannot move an enrolled State", async () => {

@@ -99,6 +99,18 @@ export async function createTelegramRestService(
       const cutoff = time.getTime() + config.providerTimeoutSeconds * 1000;
       if (gate.stopped || gate.ends_ms <= cutoff || gate.uncertain) {
         if (!gate.lease_until_ms || gate.lease_until_ms <= time.getTime()) {
+          // A crash can leave only an intermediate phase. Preserve its time
+          // and any HTTP evidence without inventing a response or allowing replay.
+          if (gate.uncertain)
+            await db
+              .prepare(
+                `UPDATE rest_attempts SET reason='interrupted'
+              WHERE outcome='unresolved' AND reason IS NULL AND EXISTS (
+                SELECT 1 FROM rest_window WHERE starts_at=?1 AND (lease IS NULL OR lease_until_ms<=?2)
+              )`,
+              )
+              .bind(after, time.getTime())
+              .run();
           await db
             .prepare(
               `UPDATE operations SET deadline_at=?1 WHERE deadline_at>?1 AND frozen_at IS NULL

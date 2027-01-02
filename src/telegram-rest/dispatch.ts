@@ -4,6 +4,7 @@ import type { WhiteoutProvider, RedeemResult } from "../domain/whiteout-provider
 import { telegramChannel } from "../discovery/telegram-bridge";
 import { consume, type Delivery } from "../redemption/consumer";
 import { mutableOperation } from "../runtime/db";
+import { restDiagnostics } from "./diagnostics";
 import type { RestScope } from "./intake";
 import { createReservedRestProvider, type RestClient } from "./provider";
 
@@ -27,8 +28,8 @@ async function reserve(scope: RestScope, job: RedemptionJobBody, state: string, 
   // hold. Revalidate the exact job, private scope, source and budget together.
   const result = await ledger
     .prepare(
-      `INSERT INTO rest_attempts(player_id,code,operation_id,reserved_ms)
-    SELECT r.player_id,r.code,t.operation_id,?4
+      `INSERT INTO rest_attempts(player_id,code,operation_id,reserved_ms,attempt_id)
+    SELECT r.player_id,r.code,t.operation_id,?4,b.attempt_id
     FROM rest_window w JOIN tdlib_code_events t ON t.operation_id=?5
     JOIN gift_codes g ON g.code=t.code AND g.first_seen_event_id=t.event_id
     JOIN operations o ON o.operation_id=t.operation_id AND o.trigger_ref=t.code
@@ -125,6 +126,10 @@ export async function dispatchRestJob(scope: RestScope, message: Delivery, clien
     return;
   }
 
+  // The queue timer starts before reservation. Propagate it to the signer
+  // guard, request and response reader even if the provider clock lags.
+  const deadline = new AbortController();
+  let diagnostics: ReturnType<typeof restDiagnostics> | undefined;
   const guarded: WhiteoutProvider = {
     async redeem(player, code, key) {
       if (
@@ -136,6 +141,8 @@ export async function dispatchRestJob(scope: RestScope, message: Delivery, clien
       const start = now().getTime();
       if (!(await reserve(scope, job, player.state, token)))
         return { outcome: "permanent", reasonCode: "scope_rejected" };
+      if (deadline.signal.aborted) return unknown;
+      diagnostics = restDiagnostics(ledger, job.attempt_id, now);
       // The consumer's timeout includes the D1 reservation. Never restart the
       // clock for signing or for a slow response body.
       const provider = createReservedRestProvider(client, {
@@ -144,6 +151,8 @@ export async function dispatchRestJob(scope: RestScope, message: Delivery, clien
         code: job.code,
         deadlineMs: start + config.providerTimeoutSeconds * 1000,
         now,
+        signal: deadline.signal,
+        observe: diagnostics.observe,
       });
       return provider.redeem(player, code, key);
     },
@@ -155,7 +164,26 @@ export async function dispatchRestJob(scope: RestScope, message: Delivery, clien
       now,
       provider: guarded,
       token: () => token,
+      onProviderTimeout() {
+        deadline.abort();
+        diagnostics?.stop("timeout");
+      },
+    }).finally(async () => {
+      diagnostics?.stop("unresolved");
+      await diagnostics?.flush();
     });
+    if (deadline.signal.aborted && !diagnostics) {
+      // The reservation might have committed before its reply timed out.
+      // Only the current lease owner can annotate that otherwise silent gap.
+      await ledger
+        .prepare(
+          `UPDATE rest_attempts SET reason='timeout', observed_ms=max(reserved_ms,?2)
+        WHERE attempt_id=?1 AND outcome='unresolved' AND reason IS NULL
+        AND EXISTS(SELECT 1 FROM rest_window WHERE lease=?3)`,
+        )
+        .bind(job.attempt_id, now().getTime(), token)
+        .run();
+    }
     // Reopen the rate gate only after durable, terminal local evidence. A lost
     // acknowledgement, process crash or ambiguous reply leaves the circuit open.
     await ledger
