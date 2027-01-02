@@ -52,6 +52,7 @@ function listener() {
     redeemNextGift(event, { player, client: { sign, send }, now, check, reserve });
   return {
     check,
+    now,
     attempt,
     reserve,
     sign,
@@ -135,6 +136,67 @@ it("can repeat only the unavailable read before reserving the same pinned gift",
   expect(await redeemNextGift(first, target)).toBe("success");
   expect(await redeemNextGift(first, target)).toBe("spent");
   expect(f.send).toHaveBeenCalledOnce();
+});
+
+it("rejects an expired gift before reservation when the inbox check finishes late", async () => {
+  await ingest(first);
+  const f = listener();
+  const expiry = 2 + 48 * 3600;
+  f.advance(expiry - 1);
+  const check = async () => {
+    const selection = await f.check();
+    expect(selection.status).toBe("ready");
+    f.advance(expiry + 1);
+    return selection;
+  };
+  const result = await redeemNextGift(first, {
+    player,
+    client: { sign: f.sign, send: f.send },
+    check,
+    now: f.now,
+    reserve: f.reserve,
+  });
+  expect(result).toBe("blocked");
+  expect(await db.prepare("SELECT 1 FROM test_latch").first()).toBeNull();
+  expect(f.sign).not.toHaveBeenCalled();
+  expect(f.send).not.toHaveBeenCalled();
+});
+
+it("keeps the reservation but sends nothing if signing reaches the freshness deadline", async () => {
+  await ingest(first);
+  const f = listener();
+  const expiry = 2 + 48 * 3600;
+  f.advance(expiry - 1);
+  f.sign.mockImplementationOnce(async () => {
+    f.advance(expiry);
+    return "a".repeat(32);
+  });
+  expect(await f.attempt()).toBe("uncertain");
+  expect(await db.prepare("SELECT 1 FROM test_latch").first()).not.toBeNull();
+  expect(f.sign).toHaveBeenCalledOnce();
+  expect(f.send).not.toHaveBeenCalled();
+});
+
+it("revalidates channel, publication and message scope even for a matching pin", async () => {
+  const f = listener();
+  for (const event of [
+    { ...first, chat_id: "-1" },
+    { ...first, published_at: after82 },
+    { ...first, published_at: at(6).toISOString() },
+    { ...first, message_id: "523239424" },
+  ]) {
+    const result = await redeemNextGift(event, {
+      player,
+      client: { sign: f.sign, send: f.send },
+      check: async () => ({ status: "ready", event }),
+      now: f.now,
+      reserve: f.reserve,
+    });
+    expect(result).toBe("blocked");
+  }
+  expect(await db.prepare("SELECT 1 FROM test_latch").first()).toBeNull();
+  expect(f.sign).not.toHaveBeenCalled();
+  expect(f.send).not.toHaveBeenCalled();
 });
 
 it.each(["lost reply", "timeout"])(

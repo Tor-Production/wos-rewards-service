@@ -1593,3 +1593,20 @@ form, automatic retry or manual replay. Treat loss of evidence as a spent claim
 needing verification. API confirmation is separate from verification of game mail.
 No other player, production use, broad automatic rollout or further publisher contact
 is authorized. Deployment and secret provisioning remain separate operational decisions.
+
+### Final observation for #82
+
+The single reservation is **spent**. The local Windows watcher at `09a6fe1` selected
+[`Bye2026` in message 501](https://t.me/wosrewards/501), published on 2026-12-31 at
+12:01:13 UTC and accepted in staging at 12:01:21.985 UTC. The exclusive reservation
+was recorded at 12:01:47.123 UTC and the local result at 12:01:47.730 UTC was
+`uncertain`. The historical record has no dispatch phase or HTTP status. It cannot
+establish whether the server received the request or whether the reward was granted.
+The four simulated results and one recorded Discord delivery in staging apply only
+to the mock distribution.
+
+The process exited. A persistent stop was confirmed on 2027-01-02 and the launcher
+was retired in [#83](https://github.com/Tor-Production/wos-rewards-service/pull/83).
+The maintainer chose to leave Cloudflare staging unchanged and close #82. Keep the
+original records intact. No replay, fallback, replacement code or transfer of this
+approval to a hosted worker is permitted.

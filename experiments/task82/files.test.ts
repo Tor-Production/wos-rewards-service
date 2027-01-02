@@ -1,8 +1,9 @@
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { claimFiles } from "./files";
+import { rehearse } from "./rehearsal";
 
 let directory: string;
 const gift = {
@@ -44,3 +45,68 @@ it("only the reservation owner can commit the final observation", async () => {
   a.finish("success");
   expect(JSON.parse(readFileSync(join(directory, "result.json"), "utf8")).outcome).toBe("success");
 });
+
+function fixture() {
+  return {
+    files: claimFiles(directory),
+    now: () => new Date("2026-12-30T23:00:03Z"),
+    player: { playerId: "123456", state: "789" },
+    readInbox: async () => ({
+      accepted_events: 12,
+      bridge_pending: 0,
+      recent: [
+        { ...gift, original_message_id: gift.message_id, bridge_status: "accepted" },
+        { message_id: "523239424" },
+      ],
+    }),
+    readRegistry: async () => ({ status: "ready" as const, event: gift }),
+    client: {
+      sign: vi.fn(async () => "a".repeat(32)),
+      send: vi.fn(async () => new Response("private response")),
+    },
+  };
+}
+
+it("blocks a State change during the inbox read before reserving", async () => {
+  const f = fixture();
+  let registeredState = f.player.state;
+  const outcome = await rehearse(gift, {
+    ...f,
+    readInbox: async () => {
+      const receipts = await f.readInbox();
+      registeredState = "123";
+      return receipts;
+    },
+    readRegistry: async () =>
+      registeredState === f.player.state ? f.readRegistry() : { status: "blocked" },
+  });
+  expect(outcome).toBe("blocked");
+  expect(f.files.spent()).toBe(false);
+  expect(f.client.sign).not.toHaveBeenCalled();
+  expect(f.client.send).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["signing", null],
+  ["transport", null],
+  ["response", 403],
+  ["response", 200],
+] as const)(
+  "records only phase %s and HTTP status %s on uncertainty",
+  async (phase, httpStatus) => {
+    const f = fixture();
+    if (phase === "signing") f.client.sign.mockRejectedValueOnce(Error("private input"));
+    if (phase === "transport") f.client.send.mockRejectedValueOnce(Error("private request"));
+    if (httpStatus)
+      f.client.send.mockResolvedValueOnce(new Response("private body", { status: httpStatus }));
+    expect(await rehearse(gift, f)).toBe("uncertain");
+    expect(await rehearse(gift, fixture())).toBe("spent");
+    expect(f.client.send).toHaveBeenCalledTimes(phase === "signing" ? 0 : 1);
+    expect(JSON.parse(readFileSync(join(directory, "result.json"), "utf8"))).toEqual({
+      at: expect.any(String),
+      outcome: "uncertain",
+      phase,
+      httpStatus,
+    });
+  },
+);

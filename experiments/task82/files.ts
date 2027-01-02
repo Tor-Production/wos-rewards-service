@@ -3,6 +3,11 @@ import { join } from "node:path";
 import type { TdlibCodeEvent } from "../../src/discovery/tdlib";
 import type { AttemptResult } from "../../src/telegram-rest/next-gift";
 
+export type Observation = {
+  phase: "reserved" | "signing" | "transport" | "response";
+  httpStatus: number | null;
+};
+
 function exclusive(file: string, record: unknown): boolean {
   let fd: number;
   try {
@@ -45,11 +50,16 @@ export function claimFiles(directory: string) {
       return owner;
     },
     stop: () => exclusive(path("stop"), { at: new Date().toISOString() }),
-    finish: (outcome: AttemptResult) => {
+    finish: (outcome: AttemptResult, observation?: Observation) => {
       if (outcome === "blocked") {
         if (!spent()) exclusive(path("blocked"), { at: new Date().toISOString() });
       } else if (owner && outcome !== "spent") {
-        exclusive(path("result"), { at: new Date().toISOString(), outcome });
+        exclusive(path("result"), {
+          at: new Date().toISOString(),
+          outcome,
+          phase: observation?.phase,
+          httpStatus: observation?.httpStatus,
+        });
       }
     },
   };

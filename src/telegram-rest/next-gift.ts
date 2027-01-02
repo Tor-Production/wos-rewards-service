@@ -31,6 +31,21 @@ LEFT JOIN players p ON p.player_id=s.player_id AND p.state=?2
 export type Selection =
   { status: "waiting" | "blocked" } | { status: "ready"; event: TdlibCodeEvent };
 
+function expiresAt(event: TdlibCodeEvent): number {
+  return Date.parse(event.published_at) + 48 * 60 * 60_000;
+}
+
+function eligible(event: unknown, now: Date): event is TdlibCodeEvent {
+  return (
+    Number.isFinite(now.getTime()) &&
+    isBridgePost(event, after82, now) &&
+    Number(event.message_id) > lastMessage &&
+    Date.parse(event.published_at) <= now.getTime() &&
+    isFreshTdlibCode(event, now) &&
+    now.getTime() < expiresAt(event)
+  );
+}
+
 export function selectNextGift(rows: unknown, now: Date): Selection {
   if (Array.isArray(rows) && rows.length === 0) return { status: "waiting" };
   if (!Array.isArray(rows) || rows.length !== 1 || !rows[0] || typeof rows[0] !== "object")
@@ -39,9 +54,7 @@ export function selectNextGift(rows: unknown, now: Date): Selection {
   const event: unknown = { chat_id, message_id, code, published_at };
   if (
     verified !== 1 ||
-    !isBridgePost(event, after82, now) ||
-    Number(event.message_id) <= lastMessage ||
-    !isFreshTdlibCode(event, now) ||
+    !eligible(event, now) ||
     typeof accepted_at !== "string" ||
     !(Date.parse(accepted_at) >= Date.parse(event.published_at)) ||
     !(Date.parse(accepted_at) <= now.getTime())
@@ -72,8 +85,13 @@ export async function redeemNextGift(
   // This catch is deliberately limited to reads before the exclusive marker.
   const current = await input.check().catch(() => null);
   if (!current || current.status === "waiting") return "recheck";
+  // Inbox verification can finish after the timestamp check in selectNextGift.
+  const checkedAt = now();
   if (
     current.status !== "ready" ||
+    !eligible(current.event, checkedAt) ||
+    !/^\d{1,20}$/.test(playerId) ||
+    !/^\d{1,10}$/.test(state) ||
     current.event.chat_id !== pinned.chat_id ||
     current.event.message_id !== pinned.message_id ||
     current.event.published_at !== pinned.published_at ||
@@ -81,7 +99,7 @@ export async function redeemNextGift(
   )
     return "blocked";
   const { code } = current.event;
-  const deadlineMs = now().getTime() + 30_000;
+  const deadlineMs = Math.min(checkedAt.getTime() + 30_000, expiresAt(current.event));
   if (!(await input.reserve(current.event))) return "spent";
   try {
     const provider = createReservedRestProvider(client, { playerId, state, code, now, deadlineMs });
