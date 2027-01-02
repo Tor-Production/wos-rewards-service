@@ -35,12 +35,15 @@
     "one-shot:status": "npm run one-shot:build && node dist/task69/experiments/task69/driver.js",
     "next-gift:status": "npm run one-shot:build && node dist/task69/experiments/task72/driver.js --status",
     "test:one-shot": "npm run one-shot:build && vitest run --config experiments/task69/vitest.config.ts",
-    "check": "npm run format:check && npm run typecheck && npm run test:probe && npm run test:one-shot && npm run test && npm run test:shuffle && npm run validate"
+    "rest-82:build": "tsc --noEmit -p experiments/task82/tsconfig.json && esbuild experiments/task82/driver.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/task82/driver.mjs",
+    "test:rest-82": "npm run rest-82:build && vitest run --config experiments/task82/vitest.config.ts",
+    "check": "npm run format:check && npm run typecheck && npm run test:probe && npm run test:one-shot && npm run test:rest-82 && npm run test && npm run test:shuffle && npm run validate"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.1.2",
     "@types/node": "^22.20.2",
     "@types/ws": "8.18.1",
+    "esbuild": "0.28.1",
     "prettier": "^3.9.6",
     "typescript": "^5.9.3",
     "vitest": "^4.1.11",
