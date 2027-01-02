@@ -12,7 +12,7 @@ is included.
 From a checkout with the lockfile dependencies installed, run
 
 ```sh
-npm run test:worker -- test/telegram-rest-provider.test.ts test/telegram-rest-service.test.ts test/telegram-rest-summary.test.ts
+npm run test:worker -- test/telegram-rest-provider.test.ts test/telegram-rest-service.test.ts test/telegram-rest-diagnostics.test.ts test/telegram-rest-summary.test.ts test/next-gift-rest.test.ts
 npm run test:probe
 npm run check
 ```
@@ -65,6 +65,55 @@ the Worker request is accepted. On refusal, preserve the hold and investigate se
   The final report distinguishes API success, already redeemed, failure, verification
   needed and unfinished players. API success alone does not verify in-game mail.
 
+## Inspect an attempt
+
+The isolated ledger uses [0014](../rest-migrations/0014_rest_diagnostics.sql) after
+[0013](../rest-migrations/0013_rest_scope.sql). Both run in the local Worker tests.
+The historical [#82 observation](whiteout-provider-decision.md#player-confirmation-on-2027-01-02)
+was a separate Windows job. Its missing response cannot be backfilled.
+
+Use the following read on the isolated ledger. The projection omits the player ID,
+gift, request and response bodies, headers, signatures and exception text.
+
+```sql
+SELECT attempt_id, reserved_ms, observed_ms, elapsed_ms, phase, reason,
+       http_status, api_code, err_code, api_msg, outcome, player_confirmed_ms
+FROM rest_attempt_diagnostics ORDER BY reserved_ms DESC LIMIT 10;
+```
+
+The attempt ID is the queue attempt UUID from the reservation. Timestamps are Unix
+milliseconds. Elapsed time runs from reservation to the last recorded observation.
+The phase indicates the last checkpoint saved, which may precede a crash.
+
+| Phase | What the service observed |
+|---|---|
+| `reserved` | A durable claim exists. Dispatch is unconfirmed. |
+| `signing` | Request preparation began. A signing failure stops the attempt. |
+| `transport` | Submission was about to start. Server receipt is unknown. |
+| `body` | HTTP headers arrived. Check status, refusal, redirect or stream failure. |
+| `validation` | A bounded body was read. Check the envelope and schema classification. |
+
+`reason` records an observation. `outcome` controls the dispatch hold. For example,
+HTTP 200 with known success fields and unexpected data yields `unexpected_schema`
+and an unresolved hold. Only bounded integers and known message labels can be saved.
+Labels may be normalized for diagnosis. Success still requires the exact approved
+envelope. A timeout may occur at any phase. After a lost lease, recovery marks
+missing terminal evidence as `interrupted` without inferring the point of failure.
+A failed diagnostic write produces only `rest_diagnostic_write_failed`. Always check
+the durable outcome separately.
+
+Record a player's explicit confirmation only after matching the exact attempt in
+the private ledger. Use bound parameters for the attempt UUID and confirmation
+time. Leave it absent when delivery is unknown. This is an operator reconciliation
+step, independent of Discord delivery and the mock registry.
+
+```sql
+INSERT INTO rest_player_confirmations(attempt_id, confirmed_ms) VALUES (?1, ?2);
+```
+
+Confirmation never rewrites the API observation, reopens the window or permits
+another request. Never retry an unresolved submission.
+
 ## Proposed first live window
 
 This procedure requires a separate approval. There is no live launch command in this change.
@@ -78,8 +127,9 @@ This procedure requires a separate approval. There is no live launch command in 
 2. Use a private staging receiver with its own D1, distribution queue, dead-letter queue
    and minute schedule. Bind the main staging registry for reads. On the **new empty ledger
    only**, apply the standard migrations in order and then
-   [0013](../rest-migrations/0013_rest_scope.sql). Never apply this migration to the registry
-   or a mock ledger. The migration alone creates no grants and opens no window.
+   [0013](../rest-migrations/0013_rest_scope.sql) and
+   [0014](../rest-migrations/0014_rest_diagnostics.sql). Never apply these migrations to the
+   registry or a mock ledger. The migrations create no grants and open no window.
 3. Pin one consenting registered player and State in `rest_grants`. Exclude synthetic
    registrations. Set one singleton `rest_window` with `max_requests=1`, `starts_at` at a
    new UTC second in ISO format ending in `Z`, and `ends_ms` as Unix milliseconds no later

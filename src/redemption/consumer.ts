@@ -19,6 +19,7 @@ export interface ConsumerInput {
   provider: WhiteoutProvider;
   now: () => Date;
   token?: () => string;
+  onProviderTimeout?: () => void;
 }
 const due = `(r.dispatch_hold_token IS NULL AND ((r.status='pending' AND (r.last_attempt_id IS NULL OR r.last_attempt_id<>?1 OR r.last_attempt_budget_generation=r.budget_generation)) OR (r.status='retry_wait' AND r.current_attempt_id=?1 AND r.current_invocation_token IS NULL AND r.retry_due_at<=?2)
   OR (r.status='in_progress' AND r.current_attempt_id=?1 AND r.invocation_expires_at<?2)))`;
@@ -250,10 +251,10 @@ export async function consume(
           `redeem:v1:${job.player_id}:${job.code}`,
         ),
         new Promise<RedeemResult>((resolve) => {
-          timeout = setTimeout(
-            () => resolve({ outcome: "uncertain", reasonCode: "outcome_uncertain" }),
-            config.providerTimeoutSeconds * 1000,
-          );
+          timeout = setTimeout(() => {
+            resolve({ outcome: "uncertain", reasonCode: "outcome_uncertain" });
+            input.onProviderTimeout?.();
+          }, config.providerTimeoutSeconds * 1000);
         }),
       ]);
     } catch {
